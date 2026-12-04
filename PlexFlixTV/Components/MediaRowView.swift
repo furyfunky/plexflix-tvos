@@ -1,0 +1,275 @@
+import SwiftUI
+
+// MARK: - Apple TV Poster & Continue-Watching Card
+
+struct MediaCardView: View {
+    let item: MediaCardItem
+    var isWide: Bool = false
+    let onSelect: (MediaCardItem) -> Void
+
+    private var cardWidth: CGFloat {
+        isWide ? 390 : 224
+    }
+
+    private var artworkHeight: CGFloat {
+        isWide ? 220 : 336
+    }
+
+    private var artworkURL: String {
+        if isWide {
+            if let thumb = item.episodeThumb, !thumb.isEmpty {
+                return thumb
+            }
+            if !item.backdrop.isEmpty {
+                return item.backdrop
+            }
+            return item.poster
+        } else {
+            if !item.poster.isEmpty {
+                return item.poster
+            }
+            return item.backdrop
+        }
+    }
+
+    private var subtitleLeftText: String {
+        if isWide, let epSub = item.formattedEpisodeSubtitle, !epSub.isEmpty {
+            return epSub
+        }
+        let typeLabel = item.isShow ? "Phim Bộ" : "Phim Lẻ"
+        if item.year > 0 {
+            return "\(item.year) · \(typeLabel)"
+        }
+        return typeLabel
+    }
+
+    private var progressFraction: CGFloat? {
+        guard let pct = item.progressPct, pct > 0.5 else { return nil }
+        return CGFloat(min(100.0, max(0.0, pct)) / 100.0)
+    }
+
+    var body: some View {
+        Button {
+            onSelect(item)
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                artworkSection
+                footerSection
+            }
+            .frame(width: cardWidth)
+            .background(PFTheme.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(CinemaCardButtonStyle(cornerRadius: 14, focusScale: isWide ? 1.055 : 1.07))
+    }
+
+    // MARK: - Artwork & Overlays
+
+    private var artworkSection: some View {
+        ZStack(alignment: .bottom) {
+            CachedAsyncImage(
+                urlString: artworkURL,
+                maxPixelSize: isWide ? 780 : 480,
+                contentMode: .fill
+            ) {
+                ZStack {
+                    PFTheme.posterFallback
+                    Image(systemName: item.isShow ? "tv" : "film")
+                        .font(.system(size: isWide ? 42 : 38, weight: .semibold))
+                        .foregroundColor(PFTheme.textDim.opacity(0.45))
+                }
+            }
+            .frame(width: cardWidth, height: artworkHeight)
+            .clipped()
+
+            // Top badges row
+            VStack {
+                HStack(alignment: .top, spacing: 8) {
+                    topLeftBadge
+                    Spacer(minLength: 4)
+                    if item.availability.is4k {
+                        fourKBadge
+                    }
+                }
+                .padding(10)
+
+                Spacer(minLength: 0)
+            }
+
+            // Bottom progress bar (Continue Watching / partial progress)
+            if let fraction = progressFraction {
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [Color.clear, Color.black.opacity(0.65)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 24)
+
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.24))
+                            .frame(width: cardWidth, height: 5)
+
+                        Rectangle()
+                            .fill(PFTheme.accent)
+                            .frame(width: max(6, cardWidth * fraction), height: 5)
+                    }
+                }
+            }
+        }
+        .frame(width: cardWidth, height: artworkHeight)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private var topLeftBadge: some View {
+        if isWide, let epCode = item.episodeCodeBadge {
+            HStack(spacing: 5) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 10, weight: .black))
+                Text(epCode)
+                    .font(.system(size: 14, weight: .heavy))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(PFTheme.greenSolid.opacity(0.94))
+            )
+            .shadow(color: Color.black.opacity(0.45), radius: 5, y: 2)
+        } else if item.availability.available {
+            ZStack {
+                Circle()
+                    .fill(PFTheme.greenSolid)
+                    .frame(width: 28, height: 28)
+                    .overlay(
+                        Circle()
+                            .stroke(Color.black.opacity(0.35), lineWidth: 1.5)
+                    )
+                    .shadow(color: Color.black.opacity(0.45), radius: 4, y: 2)
+
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .black))
+                    .foregroundColor(.white)
+            }
+        } else {
+            Text("Chưa có")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(PFTheme.amber)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(PFTheme.bg.opacity(0.84))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(PFTheme.amber.opacity(0.82), lineWidth: 1.2)
+                )
+        }
+    }
+
+    private var fourKBadge: some View {
+        Text("4K")
+            .font(.system(size: 13, weight: .black))
+            .foregroundColor(Color(hex: 0x090B10))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(PFTheme.goldGradient)
+            )
+            .shadow(color: Color.black.opacity(0.45), radius: 4, y: 2)
+    }
+
+    // MARK: - Clean Card Footer
+
+    private var footerSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(item.title)
+                .font(.system(size: isWide ? 22 : 21, weight: .bold))
+                .foregroundColor(PFTheme.textPrimary)
+                .lineLimit(1)
+
+            HStack(spacing: 8) {
+                Text(subtitleLeftText)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundColor(PFTheme.textMuted)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if item.effectiveRating > 0 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(PFTheme.gold)
+                        Text(String(format: "%.1f", item.effectiveRating))
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(PFTheme.textSecondary)
+                    }
+                    .fixedSize()
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .frame(width: cardWidth, alignment: .leading)
+    }
+}
+
+// MARK: - Horizontal Media Shelf Row
+
+struct MediaRowView: View {
+    let row: FeedRow
+    let onSelect: (MediaCardItem) -> Void
+
+    private var isWideRow: Bool {
+        row.isContinue == true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            // Row header
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 14) {
+                    Text(row.title)
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundColor(PFTheme.textPrimary)
+                        .lineLimit(1)
+
+                    Text("\(row.items.count) phim")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundColor(PFTheme.textMuted)
+                }
+
+                if let subtitle = row.subtitle,
+                   !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 19, weight: .regular))
+                        .foregroundColor(PFTheme.textMuted)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 56)
+
+            // Horizontal poster / episode shelf with generous padding so focus halos never clip
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 30) {
+                    ForEach(row.items) { item in
+                        MediaCardView(
+                            item: item,
+                            isWide: isWideRow,
+                            onSelect: onSelect
+                        )
+                    }
+                }
+                .padding(.horizontal, 56)
+                .padding(.vertical, 24)
+            }
+        }
+        .focusSection()
+    }
+}

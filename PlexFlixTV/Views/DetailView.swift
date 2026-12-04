@@ -1,0 +1,1365 @@
+import SwiftUI
+
+struct DetailView: View {
+    let initialItem: MediaCardItem
+    let onClose: () -> Void
+
+    @EnvironmentObject var appState: AppState
+
+    @State private var detailItem: MediaCardItem
+    @State private var similar: [MediaCardItem] = []
+    @State private var selectedSource: MediaSource?
+    @State private var seasons: [SeasonItem] = []
+    @State private var selectedSeasonIdx: Int = 0
+    @State private var loadingDetail: Bool = false
+    @State private var loadingSeasons: Bool = false
+    @State private var inWatchlist: Bool
+    @State private var isWatched: Bool
+    @State private var clearedResumeOffset: Bool = false
+    @State private var lastFetchedDetailId: String = ""
+
+    // Playlist sheet state
+    @State private var showPlaylistSheet: Bool = false
+    @State private var playlists: [PlexPlaylist] = []
+    @State private var loadingPlaylists: Bool = false
+    @State private var busyPlaylist: Bool = false
+    @State private var newPlaylistTitle: String = ""
+
+    private enum DetailFocus: Hashable {
+        case primaryAction
+        case closeButton
+    }
+
+    @FocusState private var focusedControl: DetailFocus?
+
+    init(initialItem: MediaCardItem, onClose: @escaping () -> Void) {
+        self.initialItem = initialItem
+        self.onClose = onClose
+        _detailItem = State(initialValue: initialItem)
+        _selectedSource = State(initialValue: initialItem.availability.primary ?? initialItem.availability.sources.first)
+        _inWatchlist = State(initialValue: initialItem.inWatchlist == true)
+        _isWatched = State(initialValue: initialItem.watched == true)
+    }
+
+    // MARK: - Computed Helpers
+
+    private var sources: [MediaSource] {
+        detailItem.availability.sources
+    }
+
+    private var currentSeason: SeasonItem? {
+        guard seasons.indices.contains(selectedSeasonIdx) else { return seasons.first }
+        return seasons[selectedSeasonIdx]
+    }
+
+    private var resumeMs: Int64 {
+        if clearedResumeOffset { return 0 }
+        if let srcOffset = selectedSource?.viewOffsetMs, srcOffset > 0 {
+            return srcOffset
+        }
+        return detailItem.viewOffsetMs ?? 0
+    }
+
+    private var hasResume: Bool {
+        resumeMs > 15_000
+    }
+
+    private var isOnNas: Bool {
+        sources.contains(where: { $0.isFunkyNas })
+    }
+
+    private var ser7Status: String {
+        appState.capabilities?.ser7.status ?? "offline"
+    }
+
+    private var seasonFetchKey: String {
+        guard detailItem.isShow, let src = selectedSource else { return "" }
+        let showKey = (src.showRatingKey?.isEmpty == false) ? src.showRatingKey! : src.ratingKey
+        return "\(src.serverId):\(showKey)"
+    }
+
+    private var activeJobForTitle: MediaJob? {
+        var targetKeys = Set<String>()
+        if let rk = selectedSource?.ratingKey, !rk.isEmpty { targetKeys.insert(rk) }
+        if let srk = selectedSource?.showRatingKey, !srk.isEmpty { targetKeys.insert(srk) }
+        if let rk = detailItem.ratingKey, !rk.isEmpty { targetKeys.insert(rk) }
+        if let srk = detailItem.showRatingKey, !srk.isEmpty { targetKeys.insert(srk) }
+        for s in sources {
+            if !s.ratingKey.isEmpty { targetKeys.insert(s.ratingKey) }
+            if let srk = s.showRatingKey, !srk.isEmpty { targetKeys.insert(srk) }
+        }
+        let normTitle = detailItem.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        return appState.jobs.first { job in
+            guard job.isActive else { return false }
+            if !job.sourceRatingKey.isEmpty && targetKeys.contains(job.sourceRatingKey) {
+                return true
+            }
+            if !normTitle.isEmpty && job.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normTitle {
+                if detailItem.year == 0 || job.year == 0 || detailItem.year == job.year {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 36) {
+                    heroBackdropSection
+                        .id("detail-top")
+
+                    VStack(alignment: .leading, spacing: 34) {
+                        if let activeJob = activeJobForTitle {
+                            activeJobRibbon(activeJob)
+                        }
+
+                        sourceSelectorSection
+
+                        metadataGridSection
+
+                        if detailItem.isShow, selectedSource != nil {
+                            seasonsAndEpisodesSection
+                        }
+
+                        if !similar.isEmpty {
+                            similarSection(scrollProxy: proxy)
+                        }
+                    }
+                    .padding(.horizontal, 68)
+                    .padding(.bottom, 80)
+                }
+            }
+            .background(PFTheme.bg.ignoresSafeArea())
+        }
+        .onExitCommand {
+            onClose()
+        }
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                focusedControl = .primaryAction
+            }
+        }
+        .task(id: detailItem.id) {
+            await loadDetailIfNeeded()
+        }
+        .task(id: seasonFetchKey) {
+            await loadSeasonsForSelectedSource()
+        }
+        .onChange(of: initialItem.id) { _, _ in
+            navigateInPlace(to: initialItem)
+        }
+        .sheet(isPresented: $showPlaylistSheet) {
+            playlistSheetContent
+        }
+    }
+
+    // MARK: - Hero Backdrop Section
+
+    private var heroBackdropSection: some View {
+        ZStack(alignment: .bottomLeading) {
+            // Backdrop artwork
+            CachedAsyncImage(
+                urlString: !detailItem.backdrop.isEmpty ? detailItem.backdrop : detailItem.poster,
+                maxPixelSize: 1920,
+                contentMode: .fill
+            ) {
+                PFTheme.posterFallback
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 520)
+            .clipped()
+
+            // Cinema scrim gradients
+            LinearGradient(
+                stops: [
+                    .init(color: PFTheme.bg.opacity(0.25), location: 0.0),
+                    .init(color: PFTheme.bg.opacity(0.52), location: 0.45),
+                    .init(color: PFTheme.bg.opacity(0.94), location: 0.84),
+                    .init(color: PFTheme.bg, location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            LinearGradient(
+                colors: [PFTheme.bg.opacity(0.86), PFTheme.bg.opacity(0.35), Color.clear],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+
+            // Top-right close button
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        onClose()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 24, weight: .semibold))
+                            Text("Đóng")
+                                .font(.system(size: 20, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(CinemaGlassButtonStyle(tint: PFTheme.textPrimary, cornerRadius: 24, horizontalPadding: 22, verticalPadding: 12))
+                    .focused($focusedControl, equals: .closeButton)
+                }
+                .padding(.top, 36)
+                .padding(.horizontal, 68)
+                Spacer()
+            }
+
+            // Hero info & 3-zone action bar
+            VStack(alignment: .leading, spacing: 14) {
+                heroBadgesRow
+
+                Text(detailItem.title)
+                    .font(.system(size: 50, weight: .heavy))
+                    .foregroundColor(PFTheme.textPrimary)
+                    .lineLimit(2)
+                    .shadow(color: .black.opacity(0.65), radius: 10, y: 4)
+
+                if let orig = detailItem.originalTitle, !orig.isEmpty, orig != detailItem.title {
+                    Text(orig)
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(PFTheme.textMuted)
+                        .lineLimit(1)
+                }
+
+                studioActionBar
+                    .padding(.top, 10)
+            }
+            .padding(.horizontal, 68)
+            .padding(.bottom, 32)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 520)
+    }
+
+    private var heroBadgesRow: some View {
+        HStack(spacing: 12) {
+            if detailItem.availability.available {
+                badgePill(
+                    text: "Có sẵn",
+                    icon: "checkmark.circle.fill",
+                    fg: PFTheme.green,
+                    bg: PFTheme.green.opacity(0.18),
+                    border: PFTheme.green.opacity(0.45)
+                )
+            } else {
+                badgePill(
+                    text: "Chưa có",
+                    icon: "clock.fill",
+                    fg: PFTheme.amber,
+                    bg: PFTheme.amber.opacity(0.18),
+                    border: PFTheme.amber.opacity(0.45)
+                )
+            }
+
+            if detailItem.availability.is4k {
+                badgePill(
+                    text: detailItem.availability.isHdr == true ? "4K HDR" : "4K",
+                    icon: nil,
+                    fg: .black,
+                    bg: PFTheme.gold,
+                    border: PFTheme.gold
+                )
+            }
+
+            if detailItem.effectiveRating > 0 {
+                badgePill(
+                    text: String(format: "%.1f", detailItem.effectiveRating),
+                    icon: "star.fill",
+                    fg: PFTheme.gold,
+                    bg: PFTheme.gold.opacity(0.16),
+                    border: PFTheme.gold.opacity(0.40)
+                )
+            }
+
+            if detailItem.year > 0 {
+                metaBadge(String(detailItem.year))
+            }
+
+            let dur = PFFormat.duration(detailItem.durationMs)
+            if !dur.isEmpty {
+                metaBadge(dur)
+            }
+
+            if let cr = detailItem.contentRating, !cr.isEmpty {
+                metaBadge(cr)
+            }
+
+            if loadingDetail {
+                ProgressView()
+                    .scaleEffect(0.8)
+                    .padding(.leading, 6)
+            }
+        }
+    }
+
+    // MARK: - 3-Zone Studio Action Bar
+
+    private var studioActionBar: some View {
+        HStack(spacing: 22) {
+            // Zone 1: Primary Playback or Watchlist CTA
+            HStack(spacing: 14) {
+                if let src = selectedSource {
+                    Button {
+                        Task {
+                            await appState.startPlayback(serverId: src.serverId, ratingKey: src.ratingKey, startFromZero: false)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 22, weight: .bold))
+                            Text(
+                                hasResume
+                                    ? "Tiếp tục (\(PFFormat.clock(Double(resumeMs) / 1000.0)))"
+                                    : "Phát Direct Play"
+                            )
+                        }
+                    }
+                    .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent))
+                    .focused($focusedControl, equals: .primaryAction)
+
+                    if hasResume {
+                        Button {
+                            Task {
+                                await appState.startPlayback(serverId: src.serverId, ratingKey: src.ratingKey, startFromZero: true)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "arrow.counterclockwise")
+                                Text("Phát lại")
+                            }
+                        }
+                        .buttonStyle(CinemaGlassButtonStyle(tint: PFTheme.textPrimary))
+                    }
+                } else {
+                    Button {
+                        Task { await handleToggleWatchlist() }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: inWatchlist ? "checkmark" : "bookmark.fill")
+                            Text(inWatchlist ? "Đã lưu" : "Lưu Watchlist")
+                        }
+                    }
+                    .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.plex))
+                    .focused($focusedControl, equals: .primaryAction)
+                }
+            }
+
+            if let src = selectedSource {
+                actionDivider
+
+                // Zone 2: Quick toggles (Watchlist, Playlist, Watched)
+                HStack(spacing: 12) {
+                    Button {
+                        Task { await handleToggleWatchlist() }
+                    } label: {
+                        Image(systemName: inWatchlist ? "checkmark" : "bookmark")
+                            .font(.system(size: 22, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(
+                        CinemaGlassButtonStyle(
+                            tint: inWatchlist ? PFTheme.gold : PFTheme.textPrimary,
+                            isSelected: inWatchlist,
+                            activeFill: PFTheme.plex.opacity(0.32),
+                            cornerRadius: 14,
+                            horizontalPadding: 18,
+                            verticalPadding: 15
+                        )
+                    )
+
+                    Button {
+                        openPlaylistSheet()
+                    } label: {
+                        Image(systemName: "text.badge.plus")
+                            .font(.system(size: 22, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(
+                        CinemaGlassButtonStyle(
+                            tint: PFTheme.textPrimary,
+                            cornerRadius: 14,
+                            horizontalPadding: 18,
+                            verticalPadding: 15
+                        )
+                    )
+
+                    Button {
+                        Task { await handleToggleWatched(source: src) }
+                    } label: {
+                        Image(systemName: isWatched ? "eye.slash" : "eye")
+                            .font(.system(size: 22, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(
+                        CinemaGlassButtonStyle(
+                            tint: isWatched ? PFTheme.green : PFTheme.textPrimary,
+                            isSelected: isWatched,
+                            activeFill: PFTheme.greenSolid.opacity(0.30),
+                            cornerRadius: 14,
+                            horizontalPadding: 18,
+                            verticalPadding: 15
+                        )
+                    )
+                }
+
+                actionDivider
+
+                // Zone 3: Studio Pills (NAS Download & Ser7 Voiceover)
+                HStack(spacing: 14) {
+                    Button {
+                        openJobSheet(mode: "download", source: src, seasonNum: currentSeason?.seasonNum, episode: nil)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: isOnNas ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                                .font(.system(size: 22, weight: .semibold))
+                            Text(isOnNas ? "Trên NAS" : "Tải NAS")
+                        }
+                    }
+                    .buttonStyle(
+                        CinemaGlassButtonStyle(
+                            tint: isOnNas ? PFTheme.green : PFTheme.nas,
+                            isSelected: isOnNas,
+                            activeFill: PFTheme.greenSolid.opacity(0.28),
+                            cornerRadius: 14,
+                            horizontalPadding: 22,
+                            verticalPadding: 15
+                        )
+                    )
+
+                    Button {
+                        openJobSheet(mode: "voiceover", source: src, seasonNum: currentSeason?.seasonNum, episode: nil)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "mic.fill")
+                                .font(.system(size: 22, weight: .semibold))
+                            Text("Thuyết minh")
+                            Circle()
+                                .fill(ser7DotColor)
+                                .frame(width: 11, height: 11)
+                                .shadow(color: ser7DotColor.opacity(0.75), radius: 5)
+                        }
+                    }
+                    .buttonStyle(
+                        CinemaGlassButtonStyle(
+                            tint: PFTheme.dub,
+                            cornerRadius: 14,
+                            horizontalPadding: 22,
+                            verticalPadding: 15
+                        )
+                    )
+                }
+            }
+        }
+        .focusSection()
+    }
+
+    private var actionDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.14))
+            .frame(width: 1.5, height: 34)
+    }
+
+    private var ser7DotColor: Color {
+        switch ser7Status {
+        case "ready": return PFTheme.green
+        case "busy": return PFTheme.amber
+        default: return PFTheme.textDim
+        }
+    }
+
+    // MARK: - Inline Active Job Progress Ribbon
+
+    private func activeJobRibbon(_ job: MediaJob) -> some View {
+        let accentColor: Color = job.kind == "download" ? PFTheme.nas : PFTheme.dub
+        let pct = max(4.0, min(100.0, job.progressPct.isFinite ? job.progressPct : 0))
+
+        return HStack(spacing: 24) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(accentColor.opacity(0.18))
+                    .frame(width: 54, height: 54)
+                Image(systemName: job.kind == "download" ? "arrow.down.circle.fill" : "mic.fill")
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundColor(accentColor)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Text(job.phaseLabel.isEmpty ? "Đang xử lý tác vụ" : job.phaseLabel)
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(PFTheme.textPrimary)
+
+                    if !job.currentItemLabel.isEmpty {
+                        Text("· \(job.currentItemLabel)")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundColor(PFTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    Text("\(Int(job.progressPct.rounded()))%")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(accentColor)
+                }
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.10))
+                        Capsule()
+                            .fill(job.kind == "combo" ? AnyShapeStyle(PFTheme.comboGradient) : AnyShapeStyle(accentColor))
+                            .frame(width: max(12, geo.size.width * CGFloat(pct / 100.0)))
+                    }
+                }
+                .frame(height: 10)
+            }
+
+            Button {
+                onClose()
+                appState.selectSection(.tasks)
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Xem tiến độ")
+                    Image(systemName: "arrow.right")
+                }
+            }
+            .buttonStyle(CinemaGlassButtonStyle(tint: accentColor, cornerRadius: 12, horizontalPadding: 20, verticalPadding: 12))
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 18)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(accentColor.opacity(0.08))
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(accentColor.opacity(0.40), lineWidth: 1.5)
+        )
+        .focusSection()
+    }
+
+    // MARK: - Multi-Server Source Selector
+
+    @ViewBuilder
+    private var sourceSelectorSection: some View {
+        if detailItem.availability.available && sources.count > 1 {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 10) {
+                    Image(systemName: "server.rack")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(PFTheme.green)
+                    Text("Chọn nguồn Direct Play (\(sources.count) server)")
+                        .font(.system(size: 23, weight: .bold))
+                        .foregroundColor(PFTheme.textPrimary)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(sources) { src in
+                            let isSel = selectedSource?.id == src.id
+                            Button {
+                                selectedSource = src
+                                clearedResumeOffset = false
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: isSel ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 18, weight: .bold))
+                                    Text(src.serverName)
+                                        .font(.system(size: 21, weight: .bold))
+
+                                    if let sec = src.sectionTitle, !sec.isEmpty {
+                                        Text("· \(sec)")
+                                            .font(.system(size: 18, weight: .medium))
+                                            .opacity(0.82)
+                                    }
+
+                                    if let res = src.resolution, !res.isEmpty {
+                                        Text(src.isHdr == true ? "\(res.uppercased()) HDR" : res.uppercased())
+                                            .font(.system(size: 15, weight: .heavy))
+                                            .foregroundColor(.black)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 3)
+                                            .background(Capsule().fill(PFTheme.gold))
+                                    } else if src.is4k == true {
+                                        Text(src.isHdr == true ? "4K HDR" : "4K")
+                                            .font(.system(size: 15, weight: .heavy))
+                                            .foregroundColor(.black)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 3)
+                                            .background(Capsule().fill(PFTheme.gold))
+                                    }
+                                }
+                            }
+                            .buttonStyle(
+                                CinemaChipButtonStyle(
+                                    isSelected: isSel,
+                                    activeColor: PFTheme.greenSolid,
+                                    activeTextColor: .white
+                                )
+                            )
+                        }
+                    }
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 6)
+                }
+            }
+            .padding(24)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(PFTheme.bgElevated)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(PFTheme.green.opacity(0.06))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(PFTheme.green.opacity(0.42), lineWidth: 1.5)
+            )
+            .focusSection()
+        } else if !detailItem.availability.available {
+            HStack(spacing: 14) {
+                Image(systemName: "clock.fill")
+                    .font(.system(size: 22))
+                    .foregroundColor(PFTheme.amber)
+                Text("Chưa có trong thư viện Plex — bấm Lưu Watchlist để theo dõi khi phim về server.")
+                    .font(.system(size: 21, weight: .medium))
+                    .foregroundColor(PFTheme.amber)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(PFTheme.amber.opacity(0.10))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(PFTheme.amber.opacity(0.35), lineWidth: 1.2)
+            )
+        }
+    }
+
+    // MARK: - 2-Column Metadata Grid
+
+    private var metadataGridSection: some View {
+        HStack(alignment: .top, spacing: 48) {
+            // Left column (~2/3): Tagline + Full Summary
+            VStack(alignment: .leading, spacing: 14) {
+                if let tagline = detailItem.tagline, !tagline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("“\(tagline)”")
+                        .font(.system(size: 24, weight: .semibold).italic())
+                        .foregroundColor(PFTheme.gold)
+                }
+
+                Text(detailItem.summary.isEmpty ? "Chưa có mô tả chi tiết cho phim này." : detailItem.summary)
+                    .font(.system(size: 23, weight: .regular))
+                    .foregroundColor(PFTheme.textSecondary)
+                    .lineSpacing(8)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Right column (~1/3): Credits & Details
+            if hasRightMetadata {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let genres = detailItem.genres, !genres.isEmpty {
+                        metadataRow(label: "Thể loại", value: genres.joined(separator: ", "))
+                    }
+                    if let countries = detailItem.countries, !countries.isEmpty {
+                        metadataRow(label: "Quốc gia", value: countries.joined(separator: ", "))
+                    }
+                    if let directors = detailItem.directors, !directors.isEmpty {
+                        metadataRow(label: "Đạo diễn", value: directors.joined(separator: ", "))
+                    }
+                    if let cast = detailItem.cast, !cast.isEmpty {
+                        metadataRow(label: "Diễn viên", value: Array(cast.prefix(6)).joined(separator: ", "))
+                    }
+                    if let studio = detailItem.studio, !studio.isEmpty {
+                        metadataRow(label: "Hãng phim", value: studio)
+                    }
+                    if let imdb = detailItem.imdbId, !imdb.isEmpty {
+                        metadataRow(label: "IMDb", value: imdb)
+                    }
+                }
+                .padding(24)
+                .frame(width: 520, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(PFTheme.bgElevated)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(PFTheme.border, lineWidth: 1)
+                )
+            }
+        }
+    }
+
+    private var hasRightMetadata: Bool {
+        !(detailItem.genres ?? []).isEmpty
+            || !(detailItem.countries ?? []).isEmpty
+            || !(detailItem.directors ?? []).isEmpty
+            || !(detailItem.cast ?? []).isEmpty
+            || !(detailItem.studio ?? "").isEmpty
+            || !(detailItem.imdbId ?? "").isEmpty
+    }
+
+    private func metadataRow(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundColor(PFTheme.textDim)
+                .textCase(.uppercase)
+            Text(value)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundColor(PFTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: - Seasons & Episodes Section
+
+    private var seasonsAndEpisodesSection: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            HStack(spacing: 12) {
+                Text("Danh sách tập")
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundColor(PFTheme.textPrimary)
+
+                if sources.count > 1, let srcName = selectedSource?.serverName {
+                    Text("· \(srcName)")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundColor(PFTheme.textMuted)
+                }
+            }
+
+            if loadingSeasons {
+                HStack(spacing: 14) {
+                    ProgressView()
+                    Text("Đang tải danh sách tập từ Plex...")
+                        .font(.system(size: 22))
+                        .foregroundColor(PFTheme.textMuted)
+                }
+                .padding(.vertical, 20)
+            } else if !seasons.isEmpty {
+                seasonTabsAndBulkBar
+
+                if let activeSeason = currentSeason, let src = selectedSource {
+                    LazyVStack(spacing: 16) {
+                        ForEach(activeSeason.episodes) { ep in
+                            episodeRowView(episode: ep, source: src)
+                        }
+                    }
+                }
+            } else {
+                Text("Không tải được danh sách tập từ server này.")
+                    .font(.system(size: 21))
+                    .foregroundColor(PFTheme.textMuted)
+                    .padding(.vertical, 10)
+            }
+        }
+    }
+
+    private var seasonTabsAndBulkBar: some View {
+        HStack(alignment: .center, spacing: 20) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    ForEach(Array(seasons.enumerated()), id: \.element.id) { idx, season in
+                        let epCount = season.episodeCount > 0 ? season.episodeCount : season.episodes.count
+                        let labelTitle = season.title.isEmpty ? "Season \(season.seasonNum)" : season.title
+                        Button {
+                            selectedSeasonIdx = idx
+                        } label: {
+                            Text("\(labelTitle) (\(epCount) tập)")
+                        }
+                        .buttonStyle(
+                            CinemaChipButtonStyle(
+                                isSelected: idx == selectedSeasonIdx,
+                                activeColor: PFTheme.accent,
+                                activeTextColor: .white
+                            )
+                        )
+                    }
+                }
+                .padding(.vertical, 10)
+                .padding(.horizontal, 4)
+            }
+
+            if let season = currentSeason, let src = selectedSource {
+                HStack(spacing: 12) {
+                    Button {
+                        openJobSheet(mode: "download", source: src, seasonNum: season.seasonNum, episode: nil)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.down.circle.fill")
+                            Text("Tải Season")
+                        }
+                        .font(.system(size: 20, weight: .semibold))
+                    }
+                    .buttonStyle(
+                        CinemaGlassButtonStyle(
+                            tint: PFTheme.nas,
+                            cornerRadius: 12,
+                            horizontalPadding: 20,
+                            verticalPadding: 12
+                        )
+                    )
+
+                    Button {
+                        openJobSheet(mode: "voiceover", source: src, seasonNum: season.seasonNum, episode: nil)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "mic.fill")
+                            Text("Thuyết minh Season")
+                        }
+                        .font(.system(size: 20, weight: .semibold))
+                    }
+                    .buttonStyle(
+                        CinemaGlassButtonStyle(
+                            tint: PFTheme.dub,
+                            cornerRadius: 12,
+                            horizontalPadding: 20,
+                            verticalPadding: 12
+                        )
+                    )
+                }
+            }
+        }
+        .focusSection()
+    }
+
+    private func episodeRowView(episode ep: EpisodeItem, source src: MediaSource) -> some View {
+        HStack(spacing: 16) {
+            // Playable episode card
+            Button {
+                Task {
+                    await appState.startPlayback(serverId: ep.serverId, ratingKey: ep.ratingKey, startFromZero: false)
+                }
+            } label: {
+                HStack(spacing: 24) {
+                    // 260x146 16:9 thumbnail + play overlay + progress bar
+                    ZStack(alignment: .bottomLeading) {
+                        CachedAsyncImage(
+                            urlString: !ep.thumb.isEmpty ? ep.thumb : detailItem.backdrop,
+                            maxPixelSize: 520,
+                            contentMode: .fill
+                        ) {
+                            ZStack {
+                                PFTheme.posterFallback
+                                VStack(spacing: 6) {
+                                    Image(systemName: "film")
+                                        .font(.system(size: 26))
+                                        .foregroundColor(PFTheme.textDim)
+                                    Text(String(format: "E%02d", ep.episodeNum))
+                                        .font(.system(size: 18, weight: .bold))
+                                        .foregroundColor(PFTheme.textMuted)
+                                }
+                            }
+                        }
+                        .frame(width: 260, height: 146)
+                        .clipped()
+
+                        // Play badge overlay
+                        ZStack {
+                            Circle()
+                                .fill(Color.black.opacity(0.58))
+                                .frame(width: 48, height: 48)
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 1.5))
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundColor(.white)
+                                .offset(x: 2)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if ep.computedProgress > 0.01 {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(Color.white.opacity(0.24))
+                                    Rectangle()
+                                        .fill(PFTheme.accent)
+                                        .frame(width: geo.size.width * CGFloat(ep.computedProgress))
+                                }
+                            }
+                            .frame(height: 6)
+                        }
+                    }
+                    .frame(width: 260, height: 146)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    // Episode text metadata
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Text(ep.displayHeading)
+                                .font(.system(size: 24, weight: .bold))
+                                .foregroundColor(PFTheme.textPrimary)
+                                .lineLimit(1)
+
+                            if ep.watched {
+                                badgePill(
+                                    text: "Đã xem",
+                                    icon: nil,
+                                    fg: PFTheme.green,
+                                    bg: PFTheme.green.opacity(0.18),
+                                    border: PFTheme.green.opacity(0.40)
+                                )
+                            }
+
+                            if ep.is4k == true {
+                                badgePill(
+                                    text: "4K",
+                                    icon: nil,
+                                    fg: .black,
+                                    bg: PFTheme.gold,
+                                    border: PFTheme.gold
+                                )
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            let dur = PFFormat.duration(ep.durationMs)
+                            if !dur.isEmpty {
+                                Text(dur)
+                            }
+                            if ep.viewOffsetMs > 15_000 {
+                                Text("· Đang xem dở tại \(PFFormat.clock(Double(ep.viewOffsetMs) / 1000.0))")
+                                    .foregroundColor(PFTheme.accentHover)
+                            }
+                        }
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundColor(PFTheme.textMuted)
+
+                        if let sum = ep.summary, !sum.isEmpty {
+                            Text(sum)
+                                .font(.system(size: 19, weight: .regular))
+                                .foregroundColor(PFTheme.textSecondary.opacity(0.85))
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(14)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(PFTheme.bgElevated)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(PFTheme.border, lineWidth: 1)
+                )
+            }
+            .buttonStyle(CinemaCardButtonStyle(cornerRadius: 16, focusScale: 1.02))
+
+            // Right-side per-episode NAS & Voiceover buttons
+            HStack(spacing: 12) {
+                Button {
+                    openJobSheet(mode: "download", source: src, seasonNum: ep.seasonNum, episode: ep)
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 22, weight: .bold))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(
+                    CinemaGlassButtonStyle(
+                        tint: PFTheme.nas,
+                        cornerRadius: 14,
+                        horizontalPadding: 18,
+                        verticalPadding: 18
+                    )
+                )
+
+                Button {
+                    openJobSheet(mode: "voiceover", source: src, seasonNum: ep.seasonNum, episode: ep)
+                } label: {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 22, weight: .bold))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(
+                    CinemaGlassButtonStyle(
+                        tint: PFTheme.dub,
+                        cornerRadius: 14,
+                        horizontalPadding: 18,
+                        verticalPadding: 18
+                    )
+                )
+            }
+        }
+        .focusSection()
+    }
+
+    // MARK: - Similar Recommendations
+
+    private func similarSection(scrollProxy: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Phim tương tự đề xuất cho bạn")
+                .font(.system(size: 32, weight: .bold))
+                .foregroundColor(PFTheme.textPrimary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 28) {
+                    ForEach(similar) { sim in
+                        MediaCardView(item: sim, isWide: false) { selected in
+                            navigateInPlace(to: selected)
+                            withAnimation(.easeOut(duration: 0.35)) {
+                                scrollProxy.scrollTo("detail-top", anchor: .top)
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 26)
+                .padding(.horizontal, 10)
+            }
+            .focusSection()
+        }
+    }
+
+    // MARK: - Playlist Sheet
+
+    private var playlistSheetContent: some View {
+        let serverPlaylists: [PlexPlaylist] = {
+            guard let sid = selectedSource?.serverId else { return [] }
+            return playlists.filter { $0.serverId == sid && !$0.smart }
+        }()
+
+        return ZStack {
+            PFTheme.bgModal.ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 28) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Thêm vào Playlist Plex")
+                            .font(.system(size: 36, weight: .heavy))
+                            .foregroundColor(PFTheme.textPrimary)
+                        if let src = selectedSource {
+                            Text("\(detailItem.title) · Server \(src.serverName)")
+                                .font(.system(size: 21, weight: .medium))
+                                .foregroundColor(PFTheme.textMuted)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        showPlaylistSheet = false
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "xmark")
+                            Text("Đóng")
+                        }
+                    }
+                    .buttonStyle(CinemaGlassButtonStyle(tint: PFTheme.textPrimary))
+                }
+
+                Divider().background(PFTheme.border)
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 26) {
+                        if loadingPlaylists {
+                            HStack(spacing: 14) {
+                                ProgressView()
+                                Text("Đang tải danh sách Playlist từ Plex...")
+                                    .font(.system(size: 22))
+                                    .foregroundColor(PFTheme.textMuted)
+                            }
+                            .padding(.vertical, 16)
+                        } else if serverPlaylists.isEmpty {
+                            Text("Chưa có Playlist thủ công nào trên server này — tạo nhanh bên dưới:")
+                                .font(.system(size: 22))
+                                .foregroundColor(PFTheme.textMuted)
+                                .padding(.vertical, 8)
+                        } else {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("Chọn Playlist có sẵn")
+                                    .font(.system(size: 22, weight: .bold))
+                                    .foregroundColor(PFTheme.textSecondary)
+
+                                LazyVStack(spacing: 12) {
+                                    ForEach(serverPlaylists) { pl in
+                                        Button {
+                                            Task { await handleAddToPlaylist(pl) }
+                                        } label: {
+                                            HStack(spacing: 16) {
+                                                Image(systemName: "text.badge.plus")
+                                                    .font(.system(size: 22, weight: .bold))
+                                                    .foregroundColor(PFTheme.plex)
+                                                Text(pl.title)
+                                                    .font(.system(size: 24, weight: .semibold))
+                                                Spacer()
+                                                Text("\(pl.leafCount) mục")
+                                                    .font(.system(size: 20, weight: .medium))
+                                                    .opacity(0.8)
+                                            }
+                                            .frame(maxWidth: .infinity)
+                                        }
+                                        .buttonStyle(CinemaGlassButtonStyle(tint: PFTheme.textPrimary))
+                                        .disabled(busyPlaylist)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Create new playlist row
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("Tạo Playlist mới & thêm phim này")
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundColor(PFTheme.textSecondary)
+
+                            HStack(spacing: 18) {
+                                TextField("Tên Playlist mới...", text: $newPlaylistTitle)
+                                    .font(.system(size: 24, weight: .medium))
+                                    .foregroundColor(PFTheme.textPrimary)
+                                    .frame(maxWidth: .infinity)
+
+                                Button {
+                                    Task { await handleCreatePlaylist() }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "plus.circle.fill")
+                                        Text(busyPlaylist ? "Đang tạo..." : "Tạo & Thêm")
+                                    }
+                                }
+                                .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent))
+                                .disabled(busyPlaylist || newPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .opacity(busyPlaylist || newPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
+                            }
+                        }
+                        .padding(24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(PFTheme.bgElevated)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .strokeBorder(PFTheme.border, lineWidth: 1)
+                        )
+                    }
+                    .padding(.vertical, 8)
+                }
+            }
+            .padding(54)
+        }
+        .onExitCommand {
+            showPlaylistSheet = false
+        }
+    }
+
+    // MARK: - Badge Helpers
+
+    private func badgePill(text: String, icon: String?, fg: Color, bg: Color, border: Color) -> some View {
+        HStack(spacing: 6) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .bold))
+            }
+            Text(text)
+                .font(.system(size: 16, weight: .heavy))
+        }
+        .foregroundColor(fg)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(bg))
+        .overlay(Capsule().strokeBorder(border, lineWidth: 1.2))
+    }
+
+    private func metaBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 16, weight: .bold))
+            .foregroundColor(PFTheme.textSecondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Color.white.opacity(0.11)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+    }
+
+    // MARK: - Actions & Networking
+
+    private func navigateInPlace(to item: MediaCardItem) {
+        lastFetchedDetailId = ""
+        detailItem = item
+        similar = []
+        seasons = []
+        selectedSeasonIdx = 0
+        selectedSource = item.availability.primary ?? item.availability.sources.first
+        inWatchlist = item.inWatchlist == true
+        isWatched = item.watched == true
+        clearedResumeOffset = false
+        showPlaylistSheet = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            focusedControl = .primaryAction
+        }
+    }
+
+    private func loadDetailIfNeeded() async {
+        let seed = detailItem
+        guard lastFetchedDetailId != seed.id else { return }
+        lastFetchedDetailId = seed.id
+        loadingDetail = true
+
+        do {
+            let res = try await APIClient.shared.fetchDetail(for: seed)
+            if Task.isCancelled { return }
+            var enriched = res.item
+            if seed.inWatchlist != nil && enriched.inWatchlist == nil {
+                enriched.inWatchlist = seed.inWatchlist
+            }
+            lastFetchedDetailId = enriched.id
+            detailItem = enriched
+            similar = res.similar
+            inWatchlist = enriched.inWatchlist ?? inWatchlist
+            isWatched = enriched.watched ?? isWatched
+            if let currentId = selectedSource?.id,
+               let refreshedMatch = enriched.availability.sources.first(where: { $0.id == currentId }) {
+                selectedSource = refreshedMatch
+            } else if let primary = enriched.availability.primary ?? enriched.availability.sources.first {
+                selectedSource = primary
+            }
+        } catch {
+            // Keep initial seed metadata gracefully
+        }
+
+        if !Task.isCancelled {
+            loadingDetail = false
+        }
+    }
+
+    private func loadSeasonsForSelectedSource() async {
+        guard detailItem.isShow, let src = selectedSource else {
+            seasons = []
+            loadingSeasons = false
+            return
+        }
+        let showKey = (src.showRatingKey?.isEmpty == false) ? src.showRatingKey! : src.ratingKey
+        guard !showKey.isEmpty else {
+            seasons = []
+            return
+        }
+        loadingSeasons = true
+        do {
+            let res = try await APIClient.shared.fetchSeasons(serverId: src.serverId, showRatingKey: showKey)
+            if !Task.isCancelled {
+                seasons = res.seasons
+                selectedSeasonIdx = 0
+            }
+        } catch {
+            if !Task.isCancelled {
+                seasons = []
+            }
+        }
+        if !Task.isCancelled {
+            loadingSeasons = false
+        }
+    }
+
+    private func handleToggleWatchlist() async {
+        var payloadItem = detailItem
+        payloadItem.inWatchlist = inWatchlist
+        let updatedState = await appState.toggleWatchlist(for: payloadItem)
+        inWatchlist = updatedState
+        detailItem.inWatchlist = updatedState
+    }
+
+    private func handleToggleWatched(source: MediaSource) async {
+        let nextWatched = !isWatched
+        do {
+            let res = try await APIClient.shared.setWatched(
+                serverId: source.serverId,
+                ratingKey: source.ratingKey,
+                watched: nextWatched
+            )
+            if res.ok == true {
+                isWatched = nextWatched
+                clearedResumeOffset = true
+                appState.invalidateFeeds()
+                appState.showToast(nextWatched ? "Đã đánh dấu đã xem trên Plex" : "Đã đánh dấu chưa xem trên Plex")
+            } else {
+                appState.showToast(res.error ?? "Không thể cập nhật trạng thái xem trên Plex")
+            }
+        } catch {
+            appState.showToast("Không thể cập nhật trạng thái xem: \(error.localizedDescription)")
+        }
+    }
+
+    private func openJobSheet(mode: String, source: MediaSource, seasonNum: Int?, episode: EpisodeItem?) {
+        appState.activeJobSheet = JobSheetRequest(
+            mode: mode,
+            item: detailItem,
+            source: source,
+            seasons: seasons,
+            initialSeasonNum: seasonNum,
+            initialEpisode: episode
+        )
+    }
+
+    private func openPlaylistSheet() {
+        showPlaylistSheet = true
+        loadingPlaylists = true
+        Task {
+            do {
+                let res = try await APIClient.shared.fetchPlaylists(refresh: false)
+                playlists = res.playlists
+            } catch {
+                playlists = []
+            }
+            loadingPlaylists = false
+        }
+    }
+
+    private func handleAddToPlaylist(_ pl: PlexPlaylist) async {
+        guard let src = selectedSource else { return }
+        busyPlaylist = true
+        defer { busyPlaylist = false }
+        do {
+            let res = try await APIClient.shared.addPlaylistItem(
+                serverId: pl.serverId,
+                playlistId: pl.ratingKey,
+                ratingKey: src.ratingKey
+            )
+            if res.ok == true {
+                appState.showToast("Đã thêm “\(detailItem.title)” vào Playlist “\(pl.title)” trên Plex")
+                showPlaylistSheet = false
+            } else {
+                appState.showToast(res.error ?? "Không thể thêm vào Playlist")
+            }
+        } catch {
+            appState.showToast("Lỗi khi thêm vào Plex Playlist: \(error.localizedDescription)")
+        }
+    }
+
+    private func handleCreatePlaylist() async {
+        let trimmed = newPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let src = selectedSource, !trimmed.isEmpty else { return }
+        busyPlaylist = true
+        defer { busyPlaylist = false }
+        do {
+            let res = try await APIClient.shared.createPlaylist(
+                serverId: src.serverId,
+                title: trimmed,
+                ratingKey: src.ratingKey
+            )
+            if res.ok == true {
+                appState.showToast("Đã tạo Playlist “\(trimmed)” trên \(src.serverName) & đồng bộ về Plex!")
+                newPlaylistTitle = ""
+                showPlaylistSheet = false
+            } else {
+                appState.showToast(res.error ?? "Không thể tạo Playlist mới")
+            }
+        } catch {
+            appState.showToast("Lỗi tạo Plex Playlist: \(error.localizedDescription)")
+        }
+    }
+}

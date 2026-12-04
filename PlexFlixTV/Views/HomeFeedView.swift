@@ -1,0 +1,198 @@
+import SwiftUI
+
+// MARK: - Home / Tab Feed View
+
+struct HomeFeedView: View {
+    @EnvironmentObject var appState: AppState
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                if appState.loadingFeed && appState.feed == nil {
+                    HomeFeedSkeletonView()
+                } else if let feed = appState.feed {
+                    let nonEmptyRows = feed.rows.filter { !$0.items.isEmpty }
+
+                    if feed.hero.isEmpty && nonEmptyRows.isEmpty {
+                        emptyStateView
+                    } else {
+                        if !feed.hero.isEmpty {
+                            HeroBannerView(
+                                items: feed.hero,
+                                compact: false,
+                                onPlay: { item in
+                                    appState.playPrimarySource(of: item)
+                                },
+                                onDetail: { item in
+                                    appState.selectedDetailItem = item
+                                },
+                                onToggleWatchlist: { item in
+                                    Task {
+                                        _ = await appState.toggleWatchlist(for: item)
+                                    }
+                                }
+                            )
+                        }
+
+                        if !nonEmptyRows.isEmpty {
+                            LazyVStack(alignment: .leading, spacing: 26) {
+                                ForEach(nonEmptyRows) { row in
+                                    MediaRowView(row: row) { item in
+                                        appState.openItem(item)
+                                    }
+                                }
+                            }
+                            .padding(.top, feed.hero.isEmpty ? 104 : 12)
+                        }
+                    }
+                } else {
+                    emptyStateView
+                }
+            }
+            .padding(.bottom, 80)
+        }
+        .background(PFTheme.bg.ignoresSafeArea())
+    }
+
+    // MARK: - Friendly Empty State
+
+    private var emptyStateView: some View {
+        VStack(spacing: 22) {
+            Image(systemName: "film.stack")
+                .font(.system(size: 68, weight: .light))
+                .foregroundColor(PFTheme.textDim)
+
+            Text("Chưa có phim phù hợp")
+                .font(.system(size: 36, weight: .bold))
+                .foregroundColor(PFTheme.textPrimary)
+
+            Text("Không tìm thấy nội dung nào với bộ lọc hiện tại. Hãy đặt lại bộ lọc để xem toàn bộ thư viện PlexFlix.")
+                .font(.system(size: 22, weight: .regular))
+                .foregroundColor(PFTheme.textMuted)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 680)
+
+            HStack(spacing: 18) {
+                Button {
+                    appState.selectAvailFilter(.all)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 20, weight: .bold))
+                        Text("Đặt lại bộ lọc")
+                    }
+                }
+                .buttonStyle(CinemaPrimaryButtonStyle())
+
+                Button {
+                    Task {
+                        await appState.loadCurrentFeed(force: true)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 20, weight: .semibold))
+                        Text("Tải lại")
+                    }
+                }
+                .buttonStyle(CinemaGlassButtonStyle())
+            }
+            .padding(.top, 8)
+            .focusSection()
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 56)
+        .padding(.top, 220)
+    }
+}
+
+// MARK: - Dark Cinema Skeleton Placeholder
+
+private struct HomeFeedSkeletonView: View {
+    @State private var pulse: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            // Hero skeleton
+            ZStack(alignment: .bottomLeading) {
+                LinearGradient(
+                    colors: [
+                        PFTheme.bgElevated,
+                        PFTheme.bgHero,
+                        PFTheme.bg
+                    ],
+                    startPoint: .topTrailing,
+                    endPoint: .bottomLeading
+                )
+
+                VStack(alignment: .leading, spacing: 18) {
+                    // Status badges skeleton
+                    HStack(spacing: 12) {
+                        skeletonBlock(width: 110, height: 30, radius: 15)
+                        skeletonBlock(width: 82, height: 30, radius: 15)
+                    }
+
+                    // Title skeleton
+                    skeletonBlock(width: 560, height: 52, radius: 12)
+                    skeletonBlock(width: 360, height: 22, radius: 8)
+                    skeletonBlock(width: 680, height: 42, radius: 10)
+
+                    // Action buttons skeleton
+                    HStack(spacing: 18) {
+                        skeletonBlock(width: 170, height: 56, radius: 14)
+                        skeletonBlock(width: 156, height: 56, radius: 14)
+                    }
+                    .padding(.top, 6)
+
+                    // Loading spinner + Vietnamese label
+                    HStack(spacing: 14) {
+                        ProgressView()
+                            .tint(PFTheme.accent)
+                        Text("Đang tải thư viện PlexFlix…")
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundColor(PFTheme.textMuted)
+                    }
+                    .padding(.top, 12)
+                }
+                .padding(.horizontal, 56)
+                .padding(.bottom, 44)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 610)
+
+            // 2 Poster Row skeletons
+            ForEach(0..<2, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 18) {
+                    skeletonBlock(width: 280, height: 30, radius: 8)
+                        .padding(.horizontal, 56)
+
+                    HStack(spacing: 30) {
+                        ForEach(0..<6, id: \.self) { _ in
+                            VStack(alignment: .leading, spacing: 10) {
+                                skeletonBlock(width: 224, height: 336, radius: 14)
+                                skeletonBlock(width: 180, height: 20, radius: 6)
+                                skeletonBlock(width: 120, height: 15, radius: 5)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 56)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+                }
+                .padding(.vertical, 8)
+            }
+        }
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
+
+    private func skeletonBlock(width: CGFloat, height: CGFloat, radius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(PFTheme.bgCard)
+            .frame(width: width, height: height)
+            .opacity(pulse ? 0.92 : 0.42)
+    }
+}

@@ -1,0 +1,1611 @@
+import Foundation
+
+// MARK: - Flexible Bool (handles JSON booleans AND SQLite 0/1 integers)
+
+struct FlexBool: Codable, Hashable {
+    let value: Bool
+
+    init(_ value: Bool = false) {
+        self.value = value
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let b = try? container.decode(Bool.self) {
+            self.value = b
+        } else if let i = try? container.decode(Int.self) {
+            self.value = i != 0
+        } else if let s = try? container.decode(String.self) {
+            self.value = (s == "1" || s.lowercased() == "true")
+        } else {
+            self.value = false
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
+}
+
+// MARK: - Navigation & Filter Enums
+
+enum AppSection: String, CaseIterable, Identifiable {
+    case search
+    case forYou = "for_you"
+    case cnPrestige = "cn_prestige"
+    case explore
+    case movies
+    case series
+    case watchlist
+    case uhd
+    case tasks
+    case settings
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .search: return "Tìm kiếm"
+        case .forYou: return "For You"
+        case .cnPrestige: return "Chính Kịch"
+        case .explore: return "Khám phá"
+        case .movies: return "Phim Lẻ"
+        case .series: return "Phim Bộ"
+        case .watchlist: return "Lưu & List"
+        case .uhd: return "4K"
+        case .tasks: return "Tác vụ"
+        case .settings: return "Cài đặt"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .search: return "magnifyingglass"
+        case .forYou: return "house.fill"
+        case .cnPrestige: return "rosette"
+        case .explore: return "safari.fill"
+        case .movies: return "film.fill"
+        case .series: return "tv.fill"
+        case .watchlist: return "bookmark.fill"
+        case .uhd: return "4k.tv.fill"
+        case .tasks: return "square.stack.3d.up.fill"
+        case .settings: return "gearshape.fill"
+        }
+    }
+
+    var isFeedTab: Bool {
+        switch self {
+        case .forYou, .cnPrestige, .movies, .series, .uhd:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static let mainRailItems: [AppSection] = [
+        .search, .forYou, .cnPrestige, .explore, .movies, .series, .watchlist
+    ]
+}
+
+enum AvailFilter: String, CaseIterable, Identifiable {
+    case all
+    case available
+    case unavailable
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .all: return "Tất cả"
+        case .available: return "Có sẵn"
+        case .unavailable: return "Chưa có"
+        }
+    }
+}
+
+// MARK: - Media Catalog & Feeds
+
+struct MediaSource: Codable, Hashable, Identifiable {
+    var id: String { "\(serverId):\(ratingKey)" }
+    let serverId: String
+    let serverName: String
+    let sectionTitle: String?
+    let ratingKey: String
+    let showRatingKey: String?
+    let resolution: String?
+    let is4k: Bool?
+    let isHdr: Bool?
+    let videoCodec: String?
+    let audioCodec: String?
+    let audioChannels: Int?
+    let viewOffsetMs: Int64?
+    let viewCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case serverId = "server_id"
+        case serverName = "server_name"
+        case sectionTitle = "section_title"
+        case ratingKey = "rating_key"
+        case showRatingKey = "show_rating_key"
+        case resolution
+        case is4k = "is_4k"
+        case isHdr = "is_hdr"
+        case videoCodec = "video_codec"
+        case audioCodec = "audio_codec"
+        case audioChannels = "audio_channels"
+        case viewOffsetMs = "view_offset_ms"
+        case viewCount = "view_count"
+    }
+
+    var isFunkyNas: Bool {
+        let low = serverName.lowercased()
+        return low.contains("funky") && low.contains("nas")
+    }
+}
+
+struct Availability: Codable, Hashable {
+    let available: Bool
+    let serverCount: Int
+    let bestResolution: String?
+    let is4k: Bool
+    let isHdr: Bool?
+    let primary: MediaSource?
+    let sources: [MediaSource]
+
+    enum CodingKeys: String, CodingKey {
+        case available
+        case serverCount = "server_count"
+        case bestResolution = "best_resolution"
+        case is4k = "is_4k"
+        case isHdr = "is_hdr"
+        case primary
+        case sources
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = (try? c.decode(Bool.self, forKey: .available)) ?? false
+        serverCount = (try? c.decode(Int.self, forKey: .serverCount)) ?? 0
+        bestResolution = try? c.decode(String.self, forKey: .bestResolution)
+        is4k = (try? c.decode(Bool.self, forKey: .is4k)) ?? false
+        isHdr = try? c.decode(Bool.self, forKey: .isHdr)
+        primary = try? c.decode(MediaSource.self, forKey: .primary)
+        sources = (try? c.decode([MediaSource].self, forKey: .sources)) ?? []
+    }
+
+    static let empty = Availability(available: false, serverCount: 0, bestResolution: nil, is4k: false, isHdr: false, primary: nil, sources: [])
+
+    init(available: Bool, serverCount: Int, bestResolution: String?, is4k: Bool, isHdr: Bool?, primary: MediaSource?, sources: [MediaSource]) {
+        self.available = available
+        self.serverCount = serverCount
+        self.bestResolution = bestResolution
+        self.is4k = is4k
+        self.isHdr = isHdr
+        self.primary = primary
+        self.sources = sources
+    }
+}
+
+struct MediaCardItem: Codable, Hashable, Identifiable {
+    let id: String
+    let mediaType: String
+    let title: String
+    let originalTitle: String?
+    let episodeTitle: String?
+    let seasonNum: Int?
+    let episodeNum: Int?
+    let isEpisode: Bool?
+    let serverId: String?
+    let serverName: String?
+    let ratingKey: String?
+    let showRatingKey: String?
+    let year: Int
+    let imdbId: String?
+    let tmdbId: String?
+    let plexGuid: String?
+    let discoverRatingKey: String?
+    let rating: Double
+    let imdbRating: Double?
+    let summary: String
+    let tagline: String?
+    let contentRating: String?
+    let studio: String?
+    let genres: [String]?
+    let countries: [String]?
+    let directors: [String]?
+    let cast: [String]?
+    let durationMs: Int64?
+    let leafCount: Int?
+    let watched: Bool?
+    let viewOffsetMs: Int64?
+    let progressPct: Double?
+    let poster: String
+    let backdrop: String
+    let episodeThumb: String?
+    var inWatchlist: Bool?
+    let matchScore: Int?
+    let badgeHint: String?
+    let trailerYoutubeId: String?
+    let availability: Availability
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case mediaType = "media_type"
+        case title
+        case originalTitle = "original_title"
+        case episodeTitle = "episode_title"
+        case seasonNum = "season_num"
+        case episodeNum = "episode_num"
+        case isEpisode = "is_episode"
+        case serverId = "server_id"
+        case serverName = "server_name"
+        case ratingKey = "rating_key"
+        case showRatingKey = "show_rating_key"
+        case year
+        case imdbId = "imdb_id"
+        case tmdbId = "tmdb_id"
+        case plexGuid = "plex_guid"
+        case discoverRatingKey = "discover_rating_key"
+        case rating
+        case imdbRating = "imdb_rating"
+        case summary
+        case tagline
+        case contentRating = "content_rating"
+        case studio
+        case genres
+        case countries
+        case directors
+        case cast
+        case durationMs = "duration_ms"
+        case leafCount = "leaf_count"
+        case watched
+        case viewOffsetMs = "view_offset_ms"
+        case progressPct = "progress_pct"
+        case poster
+        case backdrop
+        case episodeThumb = "episode_thumb"
+        case inWatchlist = "in_watchlist"
+        case matchScore = "match_score"
+        case badgeHint = "badge_hint"
+        case trailerYoutubeId = "trailer_youtube_id"
+        case availability
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        mediaType = (try? c.decode(String.self, forKey: .mediaType)) ?? "movie"
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        originalTitle = try? c.decode(String.self, forKey: .originalTitle)
+        episodeTitle = try? c.decode(String.self, forKey: .episodeTitle)
+        seasonNum = try? c.decode(Int.self, forKey: .seasonNum)
+        episodeNum = try? c.decode(Int.self, forKey: .episodeNum)
+        isEpisode = try? c.decode(Bool.self, forKey: .isEpisode)
+        serverId = try? c.decode(String.self, forKey: .serverId)
+        serverName = try? c.decode(String.self, forKey: .serverName)
+        ratingKey = try? c.decode(String.self, forKey: .ratingKey)
+        showRatingKey = try? c.decode(String.self, forKey: .showRatingKey)
+        year = (try? c.decode(Int.self, forKey: .year)) ?? 0
+        imdbId = try? c.decode(String.self, forKey: .imdbId)
+        tmdbId = try? c.decode(String.self, forKey: .tmdbId)
+        plexGuid = try? c.decode(String.self, forKey: .plexGuid)
+        discoverRatingKey = try? c.decode(String.self, forKey: .discoverRatingKey)
+        rating = (try? c.decode(Double.self, forKey: .rating)) ?? 0
+        imdbRating = try? c.decode(Double.self, forKey: .imdbRating)
+        summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
+        tagline = try? c.decode(String.self, forKey: .tagline)
+        contentRating = try? c.decode(String.self, forKey: .contentRating)
+        studio = try? c.decode(String.self, forKey: .studio)
+        genres = try? c.decode([String].self, forKey: .genres)
+        countries = try? c.decode([String].self, forKey: .countries)
+        directors = try? c.decode([String].self, forKey: .directors)
+        cast = try? c.decode([String].self, forKey: .cast)
+        durationMs = try? c.decode(Int64.self, forKey: .durationMs)
+        leafCount = try? c.decode(Int.self, forKey: .leafCount)
+        watched = try? c.decode(Bool.self, forKey: .watched)
+        viewOffsetMs = try? c.decode(Int64.self, forKey: .viewOffsetMs)
+        progressPct = try? c.decode(Double.self, forKey: .progressPct)
+        poster = (try? c.decode(String.self, forKey: .poster)) ?? ""
+        backdrop = (try? c.decode(String.self, forKey: .backdrop)) ?? ""
+        episodeThumb = try? c.decode(String.self, forKey: .episodeThumb)
+        inWatchlist = try? c.decode(Bool.self, forKey: .inWatchlist)
+        matchScore = try? c.decode(Int.self, forKey: .matchScore)
+        badgeHint = try? c.decode(String.self, forKey: .badgeHint)
+        trailerYoutubeId = try? c.decode(String.self, forKey: .trailerYoutubeId)
+        availability = (try? c.decode(Availability.self, forKey: .availability)) ?? .empty
+    }
+
+    var effectiveRating: Double {
+        if let r = imdbRating, r > 0 { return r }
+        return rating
+    }
+
+    var isShow: Bool { mediaType == "show" }
+
+    var episodeCodeBadge: String? {
+        guard isEpisode == true, let s = seasonNum, let e = episodeNum, s > 0 || e > 0 else { return nil }
+        return String(format: "S%02dE%02d", s, e)
+    }
+
+    var formattedEpisodeSubtitle: String? {
+        guard isEpisode == true else { return nil }
+        let raw = (episodeTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let e = episodeNum, e > 0 {
+            if raw.isEmpty || raw.lowercased() == "episode \(e)" || raw.lowercased() == "tập \(e)" {
+                return "Tập \(e)"
+            }
+            return raw
+        }
+        return raw.isEmpty ? nil : raw
+    }
+
+    var hasResumeProgress: Bool {
+        if let off = viewOffsetMs, off > 15_000 { return true }
+        if let pct = progressPct, pct > 1.0 { return true }
+        return false
+    }
+}
+
+struct FeedRow: Codable, Hashable, Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String?
+    let isContinue: Bool?
+    let items: [MediaCardItem]
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, subtitle, items
+        case isContinue = "is_continue"
+    }
+}
+
+struct HomeFeedStats: Codable, Hashable {
+    let totalIndexed: Int
+    let uniqueTitles: Int
+    let watchlistCount: Int
+    let continueCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case totalIndexed = "total_indexed"
+        case uniqueTitles = "unique_titles"
+        case watchlistCount = "watchlist_count"
+        case continueCount = "continue_count"
+    }
+}
+
+struct HomeFeedResponse: Codable, Hashable {
+    let tab: String
+    let availFilter: String
+    let stats: HomeFeedStats
+    let hero: [MediaCardItem]
+    let rows: [FeedRow]
+
+    enum CodingKeys: String, CodingKey {
+        case tab
+        case availFilter = "avail_filter"
+        case stats, hero, rows
+    }
+}
+
+struct DetailResponse: Codable {
+    let item: MediaCardItem
+    let similar: [MediaCardItem]
+}
+
+struct SearchResponse: Codable {
+    let query: String
+    let items: [MediaCardItem]
+}
+
+// MARK: - Taxonomy & Explore
+
+struct TaxonomyCountry: Codable, Hashable, Identifiable {
+    let id: String
+    let label: String
+    let flag: String
+    let count: Int
+}
+
+struct TaxonomyGenre: Codable, Hashable, Identifiable {
+    let id: String
+    let label: String
+    let icon: String
+    let count: Int
+}
+
+struct TaxonomyResponse: Codable {
+    let countries: [TaxonomyCountry]
+    let genres: [TaxonomyGenre]
+}
+
+struct ExploreFeedResponse: Codable {
+    let country: String
+    let genre: String
+    let mediaType: String
+    let availFilter: String
+    let sortBy: String
+    let scopeLabel: String
+    let totalMatched: Int
+    let hero: [MediaCardItem]
+    let rows: [FeedRow]
+    let items: [MediaCardItem]
+
+    enum CodingKeys: String, CodingKey {
+        case country, genre, hero, rows, items
+        case mediaType = "media_type"
+        case availFilter = "avail_filter"
+        case sortBy = "sort_by"
+        case scopeLabel = "scope_label"
+        case totalMatched = "total_matched"
+    }
+}
+
+// MARK: - Seasons & Episodes
+
+struct EpisodeItem: Codable, Hashable, Identifiable {
+    var id: String { "\(serverId):\(ratingKey)" }
+    let ratingKey: String
+    let serverId: String
+    let serverName: String?
+    let title: String
+    let seasonNum: Int
+    let episodeNum: Int
+    let summary: String?
+    let durationMs: Int64
+    let viewOffsetMs: Int64
+    let viewCount: Int?
+    let progressPct: Double?
+    let watched: Bool
+    let resolution: String?
+    let is4k: Bool?
+    let thumb: String
+    let originallyAvailableAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ratingKey = "rating_key"
+        case serverId = "server_id"
+        case serverName = "server_name"
+        case title
+        case seasonNum = "season_num"
+        case episodeNum = "episode_num"
+        case summary
+        case durationMs = "duration_ms"
+        case viewOffsetMs = "view_offset_ms"
+        case viewCount = "view_count"
+        case progressPct = "progress_pct"
+        case watched, resolution
+        case is4k = "is_4k"
+        case thumb
+        case originallyAvailableAt = "originally_available_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ratingKey = (try? c.decode(String.self, forKey: .ratingKey)) ?? ""
+        serverId = (try? c.decode(String.self, forKey: .serverId)) ?? ""
+        serverName = try? c.decode(String.self, forKey: .serverName)
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        seasonNum = (try? c.decode(Int.self, forKey: .seasonNum)) ?? 1
+        episodeNum = (try? c.decode(Int.self, forKey: .episodeNum)) ?? 1
+        summary = try? c.decode(String.self, forKey: .summary)
+        durationMs = (try? c.decode(Int64.self, forKey: .durationMs)) ?? 0
+        viewOffsetMs = (try? c.decode(Int64.self, forKey: .viewOffsetMs)) ?? 0
+        viewCount = try? c.decode(Int.self, forKey: .viewCount)
+        progressPct = try? c.decode(Double.self, forKey: .progressPct)
+        watched = (try? c.decode(Bool.self, forKey: .watched)) ?? false
+        resolution = try? c.decode(String.self, forKey: .resolution)
+        is4k = try? c.decode(Bool.self, forKey: .is4k)
+        thumb = (try? c.decode(String.self, forKey: .thumb)) ?? ""
+        originallyAvailableAt = try? c.decode(String.self, forKey: .originallyAvailableAt)
+    }
+
+    var displayHeading: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let low = trimmed.lowercased()
+        if trimmed.isEmpty || low == "episode \(episodeNum)" || low == "tập \(episodeNum)" {
+            return "Tập \(episodeNum)"
+        }
+        return "Tập \(episodeNum): \(trimmed)"
+    }
+
+    var computedProgress: Double {
+        if let p = progressPct, p > 0 { return min(1.0, p / 100.0) }
+        guard durationMs > 0, viewOffsetMs > 0 else { return 0 }
+        return min(1.0, Double(viewOffsetMs) / Double(durationMs))
+    }
+}
+
+struct SeasonItem: Codable, Hashable, Identifiable {
+    var id: String { ratingKey }
+    let ratingKey: String
+    let title: String
+    let seasonNum: Int
+    let episodeCount: Int
+    let episodes: [EpisodeItem]
+
+    enum CodingKeys: String, CodingKey {
+        case ratingKey = "rating_key"
+        case title
+        case seasonNum = "season_num"
+        case episodeCount = "episode_count"
+        case episodes
+    }
+}
+
+struct SeasonsResponse: Codable {
+    let serverId: String
+    let serverName: String
+    let showRatingKey: String
+    let seasons: [SeasonItem]
+
+    enum CodingKeys: String, CodingKey {
+        case serverId = "server_id"
+        case serverName = "server_name"
+        case showRatingKey = "show_rating_key"
+        case seasons
+    }
+}
+
+// MARK: - Playback Info & Streams
+
+struct VideoStreamInfo: Codable, Hashable, Identifiable {
+    let id: String
+    let index: Int
+    let codec: String
+    let profile: String
+    let width: Int
+    let height: Int
+    let bitrate: Int
+    let frameRate: Double
+    let bitDepth: Int
+    let colorSpace: String
+    let colorTrc: String
+    let dovi: Bool
+    let hdr: Bool
+    let displayTitle: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, index, codec, profile, width, height, bitrate, dovi, hdr
+        case frameRate = "frame_rate"
+        case bitDepth = "bit_depth"
+        case colorSpace = "color_space"
+        case colorTrc = "color_trc"
+        case displayTitle = "display_title"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? "0"
+        index = (try? c.decode(Int.self, forKey: .index)) ?? 0
+        codec = (try? c.decode(String.self, forKey: .codec)) ?? ""
+        profile = (try? c.decode(String.self, forKey: .profile)) ?? ""
+        width = (try? c.decode(Int.self, forKey: .width)) ?? 0
+        height = (try? c.decode(Int.self, forKey: .height)) ?? 0
+        bitrate = (try? c.decode(Int.self, forKey: .bitrate)) ?? 0
+        frameRate = (try? c.decode(Double.self, forKey: .frameRate)) ?? 23.976
+        bitDepth = (try? c.decode(Int.self, forKey: .bitDepth)) ?? 8
+        colorSpace = (try? c.decode(String.self, forKey: .colorSpace)) ?? ""
+        colorTrc = (try? c.decode(String.self, forKey: .colorTrc)) ?? ""
+        dovi = (try? c.decode(FlexBool.self, forKey: .dovi))?.value ?? false
+        hdr = (try? c.decode(FlexBool.self, forKey: .hdr))?.value ?? false
+        displayTitle = (try? c.decode(String.self, forKey: .displayTitle)) ?? ""
+    }
+}
+
+struct AudioStreamInfo: Codable, Hashable, Identifiable {
+    let id: String
+    let index: Int
+    let audioOrdinal: Int
+    let codec: String
+    let channels: Int
+    let language: String
+    let languageCode: String
+    let title: String
+    let displayTitle: String
+    let selected: Bool
+    let isDefault: Bool
+    let bitrate: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, index, codec, channels, language, title, selected, bitrate
+        case audioOrdinal = "audio_ordinal"
+        case languageCode = "language_code"
+        case displayTitle = "display_title"
+        case isDefault = "default"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? "0"
+        index = (try? c.decode(Int.self, forKey: .index)) ?? 0
+        audioOrdinal = (try? c.decode(Int.self, forKey: .audioOrdinal)) ?? 0
+        codec = (try? c.decode(String.self, forKey: .codec)) ?? ""
+        channels = (try? c.decode(Int.self, forKey: .channels)) ?? 2
+        language = (try? c.decode(String.self, forKey: .language)) ?? ""
+        languageCode = (try? c.decode(String.self, forKey: .languageCode)) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        displayTitle = (try? c.decode(String.self, forKey: .displayTitle)) ?? ""
+        selected = (try? c.decode(FlexBool.self, forKey: .selected))?.value ?? false
+        isDefault = (try? c.decode(FlexBool.self, forKey: .isDefault))?.value ?? false
+        bitrate = (try? c.decode(Int.self, forKey: .bitrate)) ?? 0
+    }
+
+    var channelLabel: String {
+        switch channels {
+        case 8: return "7.1"
+        case 6: return "5.1"
+        case 2: return "Stereo"
+        case 1: return "Mono"
+        default: return channels > 0 ? "\(channels)ch" : ""
+        }
+    }
+
+    var cleanLabel: String {
+        let base = !displayTitle.isEmpty ? displayTitle : (!title.isEmpty ? title : (!language.isEmpty ? language : "Audio #\(audioOrdinal + 1)"))
+        let upperCodec = codec.uppercased()
+        if !upperCodec.isEmpty && !base.uppercased().contains(upperCodec) {
+            let ch = channelLabel.isEmpty ? "" : " \(channelLabel)"
+            return "\(base) (\(upperCodec)\(ch))"
+        }
+        return base
+    }
+}
+
+struct SubtitleStreamInfo: Codable, Hashable, Identifiable {
+    let id: String
+    let index: Int
+    let subOrdinal: Int
+    let embeddedSubOrdinal: Int
+    let codec: String
+    let language: String
+    let languageCode: String
+    let languageTag: String?
+    let title: String
+    let displayTitle: String
+    let selected: Bool
+    let isDefault: Bool
+    let forced: Bool
+    let external: Bool
+    let imageBased: Bool
+    let directSubUrl: String
+    let vttUrl: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, index, codec, language, title, selected, forced, external
+        case subOrdinal = "sub_ordinal"
+        case embeddedSubOrdinal = "embedded_sub_ordinal"
+        case languageCode = "language_code"
+        case languageTag = "language_tag"
+        case displayTitle = "display_title"
+        case isDefault = "default"
+        case imageBased = "image_based"
+        case directSubUrl = "direct_sub_url"
+        case vttUrl = "vtt_url"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? "0"
+        index = (try? c.decode(Int.self, forKey: .index)) ?? 0
+        subOrdinal = (try? c.decode(Int.self, forKey: .subOrdinal)) ?? 0
+        embeddedSubOrdinal = (try? c.decode(Int.self, forKey: .embeddedSubOrdinal)) ?? -1
+        codec = (try? c.decode(String.self, forKey: .codec)) ?? ""
+        language = (try? c.decode(String.self, forKey: .language)) ?? ""
+        languageCode = (try? c.decode(String.self, forKey: .languageCode)) ?? ""
+        languageTag = try? c.decode(String.self, forKey: .languageTag)
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        displayTitle = (try? c.decode(String.self, forKey: .displayTitle)) ?? ""
+        selected = (try? c.decode(FlexBool.self, forKey: .selected))?.value ?? false
+        isDefault = (try? c.decode(FlexBool.self, forKey: .isDefault))?.value ?? false
+        forced = (try? c.decode(FlexBool.self, forKey: .forced))?.value ?? false
+        external = (try? c.decode(FlexBool.self, forKey: .external))?.value ?? false
+        imageBased = (try? c.decode(FlexBool.self, forKey: .imageBased))?.value ?? false
+        directSubUrl = (try? c.decode(String.self, forKey: .directSubUrl)) ?? ""
+        vttUrl = (try? c.decode(String.self, forKey: .vttUrl)) ?? ""
+    }
+
+    var cleanLabel: String {
+        let base = !displayTitle.isEmpty ? displayTitle : (!title.isEmpty ? title : (!language.isEmpty ? language : "Sub #\(subOrdinal + 1)"))
+        let badge = codec.uppercased()
+        var result = base
+        if !badge.isEmpty && !result.uppercased().contains(badge) {
+            result += " (\(badge))"
+        }
+        if external { result += " · Rời" }
+        if forced && !result.lowercased().contains("forced") { result += " · Forced" }
+        return result
+    }
+}
+
+struct MediaVersionInfo: Codable, Hashable, Identifiable {
+    var id: String { "\(mediaId):\(partId)" }
+    let mediaId: String
+    let partId: String
+    let partKey: String
+    let fileName: String
+    let sizeBytes: Int64
+    let container: String
+    let resolution: String
+    let is4k: Bool
+    let isHdr: Bool
+    let bitrate: Int
+    let videoCodec: String
+    let audioCodec: String
+    let audioChannels: Int
+    let label: String
+    let directUrl: String
+    let proxyUrl: String
+    let remuxUrl: String
+    let smooth60Url: String?
+    let webDirectCompatible: Bool
+    let videoStreams: [VideoStreamInfo]
+    let audioStreams: [AudioStreamInfo]
+    let subtitleStreams: [SubtitleStreamInfo]
+
+    enum CodingKeys: String, CodingKey {
+        case mediaId = "media_id"
+        case partId = "part_id"
+        case partKey = "part_key"
+        case fileName = "file_name"
+        case sizeBytes = "size_bytes"
+        case container, resolution, bitrate, label
+        case is4k = "is_4k"
+        case isHdr = "is_hdr"
+        case videoCodec = "video_codec"
+        case audioCodec = "audio_codec"
+        case audioChannels = "audio_channels"
+        case directUrl = "direct_url"
+        case proxyUrl = "proxy_url"
+        case remuxUrl = "remux_url"
+        case smooth60Url = "smooth60_url"
+        case webDirectCompatible = "web_direct_compatible"
+        case videoStreams = "video_streams"
+        case audioStreams = "audio_streams"
+        case subtitleStreams = "subtitle_streams"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mediaId = (try? c.decode(String.self, forKey: .mediaId)) ?? ""
+        partId = (try? c.decode(String.self, forKey: .partId)) ?? ""
+        partKey = (try? c.decode(String.self, forKey: .partKey)) ?? ""
+        fileName = (try? c.decode(String.self, forKey: .fileName)) ?? ""
+        sizeBytes = (try? c.decode(Int64.self, forKey: .sizeBytes)) ?? 0
+        container = (try? c.decode(String.self, forKey: .container)) ?? "mkv"
+        resolution = (try? c.decode(String.self, forKey: .resolution)) ?? ""
+        is4k = (try? c.decode(FlexBool.self, forKey: .is4k))?.value ?? false
+        isHdr = (try? c.decode(FlexBool.self, forKey: .isHdr))?.value ?? false
+        bitrate = (try? c.decode(Int.self, forKey: .bitrate)) ?? 0
+        videoCodec = (try? c.decode(String.self, forKey: .videoCodec)) ?? ""
+        audioCodec = (try? c.decode(String.self, forKey: .audioCodec)) ?? ""
+        audioChannels = (try? c.decode(Int.self, forKey: .audioChannels)) ?? 2
+        label = (try? c.decode(String.self, forKey: .label)) ?? ""
+        directUrl = (try? c.decode(String.self, forKey: .directUrl)) ?? ""
+        proxyUrl = (try? c.decode(String.self, forKey: .proxyUrl)) ?? ""
+        remuxUrl = (try? c.decode(String.self, forKey: .remuxUrl)) ?? ""
+        smooth60Url = try? c.decode(String.self, forKey: .smooth60Url)
+        webDirectCompatible = (try? c.decode(FlexBool.self, forKey: .webDirectCompatible))?.value ?? false
+        videoStreams = (try? c.decode([VideoStreamInfo].self, forKey: .videoStreams)) ?? []
+        audioStreams = (try? c.decode([AudioStreamInfo].self, forKey: .audioStreams)) ?? []
+        subtitleStreams = (try? c.decode([SubtitleStreamInfo].self, forKey: .subtitleStreams)) ?? []
+    }
+}
+
+struct SavedTrackPrefs: Codable, Hashable {
+    var scopeKey: String
+    var audioLang: String
+    var audioTitleHint: String
+    var audioCodec: String
+    var audioOrdinal: Int
+    var subSet: Bool
+    var subDisabled: Bool
+    var subLang: String
+    var subTitleHint: String
+    var subForced: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case scopeKey = "scope_key"
+        case audioLang = "audio_lang"
+        case audioTitleHint = "audio_title_hint"
+        case audioCodec = "audio_codec"
+        case audioOrdinal = "audio_ordinal"
+        case subSet = "sub_set"
+        case subDisabled = "sub_disabled"
+        case subLang = "sub_lang"
+        case subTitleHint = "sub_title_hint"
+        case subForced = "sub_forced"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        scopeKey = (try? c.decode(String.self, forKey: .scopeKey)) ?? ""
+        audioLang = (try? c.decode(String.self, forKey: .audioLang)) ?? ""
+        audioTitleHint = (try? c.decode(String.self, forKey: .audioTitleHint)) ?? ""
+        audioCodec = (try? c.decode(String.self, forKey: .audioCodec)) ?? ""
+        audioOrdinal = (try? c.decode(Int.self, forKey: .audioOrdinal)) ?? -1
+        subSet = (try? c.decode(FlexBool.self, forKey: .subSet))?.value ?? false
+        subDisabled = (try? c.decode(FlexBool.self, forKey: .subDisabled))?.value ?? false
+        subLang = (try? c.decode(String.self, forKey: .subLang)) ?? ""
+        subTitleHint = (try? c.decode(String.self, forKey: .subTitleHint)) ?? ""
+        subForced = (try? c.decode(FlexBool.self, forKey: .subForced))?.value ?? false
+    }
+}
+
+struct AltServerSource: Codable, Hashable, Identifiable {
+    var id: String { "\(serverId):\(ratingKey)" }
+    let serverId: String
+    let serverName: String
+    let sectionTitle: String
+    let ratingKey: String
+    let resolution: String
+    let is4k: Bool
+    let isHdr: Bool
+    let videoCodec: String
+    let audioCodec: String
+
+    enum CodingKeys: String, CodingKey {
+        case serverId = "server_id"
+        case serverName = "server_name"
+        case sectionTitle = "section_title"
+        case ratingKey = "rating_key"
+        case resolution
+        case is4k = "is_4k"
+        case isHdr = "is_hdr"
+        case videoCodec = "video_codec"
+        case audioCodec = "audio_codec"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        serverId = (try? c.decode(String.self, forKey: .serverId)) ?? ""
+        serverName = (try? c.decode(String.self, forKey: .serverName)) ?? ""
+        sectionTitle = (try? c.decode(String.self, forKey: .sectionTitle)) ?? ""
+        ratingKey = (try? c.decode(String.self, forKey: .ratingKey)) ?? ""
+        resolution = (try? c.decode(String.self, forKey: .resolution)) ?? ""
+        is4k = (try? c.decode(FlexBool.self, forKey: .is4k))?.value ?? false
+        isHdr = (try? c.decode(FlexBool.self, forKey: .isHdr))?.value ?? false
+        videoCodec = (try? c.decode(String.self, forKey: .videoCodec)) ?? ""
+        audioCodec = (try? c.decode(String.self, forKey: .audioCodec)) ?? ""
+    }
+}
+
+struct ChapterInfo: Codable, Hashable, Identifiable {
+    let id: String
+    let title: String
+    let startMs: Int64
+    let endMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, title
+        case startMs = "start_ms"
+        case endMs = "end_ms"
+    }
+}
+
+struct MarkerInfo: Codable, Hashable, Identifiable {
+    var id: String { "\(type):\(startMs)" }
+    let type: String // intro | credits
+    let startMs: Int64
+    let endMs: Int64
+    let final: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case type, final
+        case startMs = "start_ms"
+        case endMs = "end_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = (try? c.decode(String.self, forKey: .type)) ?? "intro"
+        startMs = (try? c.decode(Int64.self, forKey: .startMs)) ?? 0
+        endMs = (try? c.decode(Int64.self, forKey: .endMs)) ?? 0
+        final = (try? c.decode(FlexBool.self, forKey: .final))?.value ?? false
+    }
+}
+
+struct PlexSyncInfo: Codable, Hashable {
+    let timelineUrl: String
+    let scrobbleUrl: String
+    let token: String
+    let clientId: String
+    let ratingKey: String
+
+    enum CodingKeys: String, CodingKey {
+        case timelineUrl = "timeline_url"
+        case scrobbleUrl = "scrobble_url"
+        case token
+        case clientId = "client_id"
+        case ratingKey = "rating_key"
+    }
+}
+
+struct PlayerPrefsInfo: Codable, Hashable {
+    let seekBackwardSec: Int
+    let seekForwardSec: Int
+    let preferredSubLang: String?
+    let preferredAudioLang: String?
+    let subPosPct: Double?
+    let subScale: Double?
+    let subColor: String?
+    let subBgOpacity: Double?
+    let subEdgeStyle: String?
+
+    enum CodingKeys: String, CodingKey {
+        case seekBackwardSec = "seek_backward_sec"
+        case seekForwardSec = "seek_forward_sec"
+        case preferredSubLang = "preferred_sub_lang"
+        case preferredAudioLang = "preferred_audio_lang"
+        case subPosPct = "sub_pos_pct"
+        case subScale = "sub_scale"
+        case subColor = "sub_color"
+        case subBgOpacity = "sub_bg_opacity"
+        case subEdgeStyle = "sub_edge_style"
+    }
+}
+
+struct PlaybackInfo: Codable, Hashable, Identifiable {
+    var id: String { "\(serverId):\(ratingKey)" }
+    let serverId: String
+    let serverName: String
+    let serverBaseUrl: String
+    let ratingKey: String
+    let showRatingKey: String
+    let trackScopeKey: String?
+    var savedTrackPrefs: SavedTrackPrefs?
+    let mediaType: String
+    let title: String
+    let episodeTitle: String
+    let seasonNum: Int
+    let episodeNum: Int
+    let year: Int
+    let summary: String
+    let durationMs: Int64
+    let viewOffsetMs: Int64
+    let viewCount: Int
+    let poster: String
+    let backdrop: String
+    let mediaVersions: [MediaVersionInfo]
+    let altServers: [AltServerSource]
+    let chapters: [ChapterInfo]
+    let markers: [MarkerInfo]
+    let seasonEpisodes: [EpisodeItem]
+    let nextEpisode: EpisodeItem?
+    let prevEpisode: EpisodeItem?
+    let plexSync: PlexSyncInfo?
+    let playerPrefs: PlayerPrefsInfo?
+
+    enum CodingKeys: String, CodingKey {
+        case serverId = "server_id"
+        case serverName = "server_name"
+        case serverBaseUrl = "server_base_url"
+        case ratingKey = "rating_key"
+        case showRatingKey = "show_rating_key"
+        case trackScopeKey = "track_scope_key"
+        case savedTrackPrefs = "saved_track_prefs"
+        case mediaType = "media_type"
+        case title
+        case episodeTitle = "episode_title"
+        case seasonNum = "season_num"
+        case episodeNum = "episode_num"
+        case year, summary
+        case durationMs = "duration_ms"
+        case viewOffsetMs = "view_offset_ms"
+        case viewCount = "view_count"
+        case poster, backdrop
+        case mediaVersions = "media_versions"
+        case altServers = "alt_servers"
+        case chapters, markers
+        case seasonEpisodes = "season_episodes"
+        case nextEpisode = "next_episode"
+        case prevEpisode = "prev_episode"
+        case plexSync = "plex_sync"
+        case playerPrefs = "player_prefs"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        serverId = (try? c.decode(String.self, forKey: .serverId)) ?? ""
+        serverName = (try? c.decode(String.self, forKey: .serverName)) ?? ""
+        serverBaseUrl = (try? c.decode(String.self, forKey: .serverBaseUrl)) ?? ""
+        ratingKey = (try? c.decode(String.self, forKey: .ratingKey)) ?? ""
+        showRatingKey = (try? c.decode(String.self, forKey: .showRatingKey)) ?? ""
+        trackScopeKey = try? c.decode(String.self, forKey: .trackScopeKey)
+        savedTrackPrefs = try? c.decode(SavedTrackPrefs.self, forKey: .savedTrackPrefs)
+        mediaType = (try? c.decode(String.self, forKey: .mediaType)) ?? "movie"
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        episodeTitle = (try? c.decode(String.self, forKey: .episodeTitle)) ?? ""
+        seasonNum = (try? c.decode(Int.self, forKey: .seasonNum)) ?? 0
+        episodeNum = (try? c.decode(Int.self, forKey: .episodeNum)) ?? 0
+        year = (try? c.decode(Int.self, forKey: .year)) ?? 0
+        summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
+        durationMs = (try? c.decode(Int64.self, forKey: .durationMs)) ?? 0
+        viewOffsetMs = (try? c.decode(Int64.self, forKey: .viewOffsetMs)) ?? 0
+        viewCount = (try? c.decode(Int.self, forKey: .viewCount)) ?? 0
+        poster = (try? c.decode(String.self, forKey: .poster)) ?? ""
+        backdrop = (try? c.decode(String.self, forKey: .backdrop)) ?? ""
+        mediaVersions = (try? c.decode([MediaVersionInfo].self, forKey: .mediaVersions)) ?? []
+        altServers = (try? c.decode([AltServerSource].self, forKey: .altServers)) ?? []
+        chapters = (try? c.decode([ChapterInfo].self, forKey: .chapters)) ?? []
+        markers = (try? c.decode([MarkerInfo].self, forKey: .markers)) ?? []
+        seasonEpisodes = (try? c.decode([EpisodeItem].self, forKey: .seasonEpisodes)) ?? []
+        nextEpisode = try? c.decode(EpisodeItem.self, forKey: .nextEpisode)
+        prevEpisode = try? c.decode(EpisodeItem.self, forKey: .prevEpisode)
+        plexSync = try? c.decode(PlexSyncInfo.self, forKey: .plexSync)
+        playerPrefs = try? c.decode(PlayerPrefsInfo.self, forKey: .playerPrefs)
+    }
+
+    var displayTitle: String {
+        if mediaType == "episode" && (seasonNum > 0 || episodeNum > 0) {
+            return String(format: "%@ · S%02dE%02d", title, seasonNum, episodeNum)
+        }
+        return title
+    }
+}
+
+struct ActivePlaybackLaunch: Identifiable, Hashable {
+    let id = UUID()
+    let info: PlaybackInfo
+    let startFromZero: Bool
+}
+
+// MARK: - Playlists
+
+struct PlexPlaylist: Codable, Hashable, Identifiable {
+    let id: String
+    let serverId: String
+    let serverName: String
+    let owned: Bool?
+    let ratingKey: String
+    let title: String
+    let summary: String?
+    let leafCount: Int
+    let durationMs: Int64?
+    let smart: Bool
+    let updatedAt: Int64?
+    let thumb: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case serverId = "server_id"
+        case serverName = "server_name"
+        case owned
+        case ratingKey = "rating_key"
+        case title, summary
+        case leafCount = "leaf_count"
+        case durationMs = "duration_ms"
+        case smart
+        case updatedAt = "updated_at"
+        case thumb
+    }
+}
+
+struct PlexPlaylistItem: Codable, Hashable, Identifiable {
+    let id: String
+    let playlistItemId: String
+    let mediaType: String
+    let title: String
+    let episodeTitle: String?
+    let year: Int
+    let summary: String
+    let poster: String
+    let backdrop: String
+    let isEpisode: Bool?
+    let serverId: String?
+    let serverName: String?
+    let ratingKey: String?
+    let showRatingKey: String?
+    let seasonNum: Int?
+    let episodeNum: Int?
+    let durationMs: Int64?
+    let viewOffsetMs: Int64?
+    let progressPct: Double?
+    let watched: Bool?
+    let availability: Availability
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case playlistItemId = "playlist_item_id"
+        case mediaType = "media_type"
+        case title
+        case episodeTitle = "episode_title"
+        case year, summary, poster, backdrop
+        case isEpisode = "is_episode"
+        case serverId = "server_id"
+        case serverName = "server_name"
+        case ratingKey = "rating_key"
+        case showRatingKey = "show_rating_key"
+        case seasonNum = "season_num"
+        case episodeNum = "episode_num"
+        case durationMs = "duration_ms"
+        case viewOffsetMs = "view_offset_ms"
+        case progressPct = "progress_pct"
+        case watched, availability
+    }
+}
+
+struct PlaylistsResponse: Codable {
+    let playlists: [PlexPlaylist]
+}
+
+struct PlexPlaylistDetail: Codable {
+    let playlist: PlexPlaylist
+    let items: [PlexPlaylistItem]
+}
+
+// MARK: - Status, Settings & Capabilities
+
+struct SyncState: Codable, Hashable {
+    let syncing: Bool
+    let phase: String
+    let serversTotal: Int
+    let serversDone: Int
+    let sectionsDone: Int
+    let sectionsTotal: Int
+    let itemsIndexed: Int
+    let lastSyncAt: Double
+    let lastError: String
+
+    enum CodingKeys: String, CodingKey {
+        case syncing, phase
+        case serversTotal = "servers_total"
+        case serversDone = "servers_done"
+        case sectionsDone = "sections_done"
+        case sectionsTotal = "sections_total"
+        case itemsIndexed = "items_indexed"
+        case lastSyncAt = "last_sync_at"
+        case lastError = "last_error"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        syncing = (try? c.decode(FlexBool.self, forKey: .syncing))?.value ?? false
+        phase = (try? c.decode(String.self, forKey: .phase)) ?? "idle"
+        serversTotal = (try? c.decode(Int.self, forKey: .serversTotal)) ?? 0
+        serversDone = (try? c.decode(Int.self, forKey: .serversDone)) ?? 0
+        sectionsDone = (try? c.decode(Int.self, forKey: .sectionsDone)) ?? 0
+        sectionsTotal = (try? c.decode(Int.self, forKey: .sectionsTotal)) ?? 0
+        itemsIndexed = (try? c.decode(Int.self, forKey: .itemsIndexed)) ?? 0
+        lastSyncAt = (try? c.decode(Double.self, forKey: .lastSyncAt)) ?? 0
+        lastError = (try? c.decode(String.self, forKey: .lastError)) ?? ""
+    }
+}
+
+struct ServerSectionStatus: Codable, Hashable, Identifiable {
+    var id: String { sectionKey }
+    let sectionKey: String
+    let title: String
+    let type: String
+    let isAdult: Bool
+    let itemCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case sectionKey = "section_key"
+        case title, type
+        case isAdult = "is_adult"
+        case itemCount = "item_count"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sectionKey = (try? c.decode(String.self, forKey: .sectionKey)) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        type = (try? c.decode(String.self, forKey: .type)) ?? ""
+        isAdult = (try? c.decode(FlexBool.self, forKey: .isAdult))?.value ?? false
+        itemCount = (try? c.decode(Int.self, forKey: .itemCount)) ?? 0
+    }
+}
+
+struct ServerStatus: Codable, Hashable, Identifiable {
+    var id: String { machineId }
+    let machineId: String
+    let name: String
+    let owned: Bool
+    let online: Bool
+    let lastSynced: Double
+    let itemCount: Int
+    let sections: [ServerSectionStatus]
+
+    enum CodingKeys: String, CodingKey {
+        case machineId = "machine_id"
+        case name, owned, online
+        case lastSynced = "last_synced"
+        case itemCount = "item_count"
+        case sections
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        machineId = (try? c.decode(String.self, forKey: .machineId)) ?? ""
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        owned = (try? c.decode(FlexBool.self, forKey: .owned))?.value ?? false
+        online = (try? c.decode(FlexBool.self, forKey: .online))?.value ?? false
+        lastSynced = (try? c.decode(Double.self, forKey: .lastSynced)) ?? 0
+        itemCount = (try? c.decode(Int.self, forKey: .itemCount)) ?? 0
+        sections = (try? c.decode([ServerSectionStatus].self, forKey: .sections)) ?? []
+    }
+}
+
+struct AppStatus: Codable, Hashable {
+    let connected: Bool
+    let totalItems: Int
+    let watchlistCount: Int
+    let servers: [ServerStatus]
+    let sync: SyncState
+
+    enum CodingKeys: String, CodingKey {
+        case connected
+        case totalItems = "total_items"
+        case watchlistCount = "watchlist_count"
+        case servers, sync
+    }
+}
+
+struct AppSettings: Codable, Hashable {
+    var plexConnected: Bool
+    var plexTokenMasked: String
+    var tmdbConfigured: Bool
+    var tmdbKeyMasked: String
+    var includeAdult: Bool
+    var preferredAudioLang: String
+    var preferredSubLang: String
+    var autoPlayNext: Bool
+    var skipIntroAuto: Bool
+    var directPlayOnly: Bool
+    var seekBackwardSec: Int
+    var seekForwardSec: Int
+    var subPosPct: Double?
+    var subScale: Double?
+    var subColor: String?
+    var subBgOpacity: Double?
+    var subEdgeStyle: String?
+
+    enum CodingKeys: String, CodingKey {
+        case plexConnected = "plex_connected"
+        case plexTokenMasked = "plex_token_masked"
+        case tmdbConfigured = "tmdb_configured"
+        case tmdbKeyMasked = "tmdb_key_masked"
+        case includeAdult = "include_adult"
+        case preferredAudioLang = "preferred_audio_lang"
+        case preferredSubLang = "preferred_sub_lang"
+        case autoPlayNext = "auto_play_next"
+        case skipIntroAuto = "skip_intro_auto"
+        case directPlayOnly = "direct_play_only"
+        case seekBackwardSec = "seek_backward_sec"
+        case seekForwardSec = "seek_forward_sec"
+        case subPosPct = "sub_pos_pct"
+        case subScale = "sub_scale"
+        case subColor = "sub_color"
+        case subBgOpacity = "sub_bg_opacity"
+        case subEdgeStyle = "sub_edge_style"
+    }
+}
+
+struct PlexPinResponse: Codable {
+    let id: Int
+    let code: String
+    let authUrl: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, code
+        case authUrl = "auth_url"
+    }
+}
+
+struct PlexPinCheckResponse: Codable {
+    let authenticated: Bool
+}
+
+// MARK: - NAS & Ser7 GPU Capabilities + Media Jobs
+
+struct NasCapability: Codable, Hashable {
+    let available: Bool
+    let path: String
+    let freeGb: Double
+    let totalGb: Double
+    let usedPct: Double
+
+    enum CodingKeys: String, CodingKey {
+        case available, path
+        case freeGb = "free_gb"
+        case totalGb = "total_gb"
+        case usedPct = "used_pct"
+    }
+}
+
+struct Ser7GpuInfo: Codable, Hashable, Identifiable {
+    var id: Int { index }
+    let index: Int
+    let name: String
+    let freeMb: Double
+    let totalMb: Double
+    let utilPct: Double
+
+    enum CodingKeys: String, CodingKey {
+        case index, name
+        case freeMb = "free_mb"
+        case totalMb = "total_mb"
+        case utilPct = "util_pct"
+    }
+}
+
+struct Ser7Capability: Codable, Hashable {
+    let reachable: Bool
+    let ready: Bool
+    let status: String // ready | busy | offline
+    let reason: String
+    let gpus: [Ser7GpuInfo]
+    let engineVer: String
+
+    enum CodingKeys: String, CodingKey {
+        case reachable, ready, status, reason, gpus
+        case engineVer = "engine_ver"
+    }
+}
+
+struct SystemCapabilities: Codable, Hashable {
+    let nas: NasCapability
+    let ser7: Ser7Capability
+}
+
+struct JobPreflight: Codable, Hashable {
+    let onNas: Bool
+    let nasPath: String
+    let hasDubbed: Bool
+    let dubbedPath: String
+    let hasViSub: Bool
+    let viSubSource: String
+    let viSubNote: String
+    let destPreview: String
+    let needsDownloadFirst: Bool
+    let estimatedSizeBytes: Int64
+    let episodesTotal: Int
+    let episodesOnNas: Int
+    let episodesDubbed: Int
+    let nas: NasCapability
+    let ser7: Ser7Capability
+
+    enum CodingKeys: String, CodingKey {
+        case onNas = "on_nas"
+        case nasPath = "nas_path"
+        case hasDubbed = "has_dubbed"
+        case dubbedPath = "dubbed_path"
+        case hasViSub = "has_vi_sub"
+        case viSubSource = "vi_sub_source"
+        case viSubNote = "vi_sub_note"
+        case destPreview = "dest_preview"
+        case needsDownloadFirst = "needs_download_first"
+        case estimatedSizeBytes = "estimated_size_bytes"
+        case episodesTotal = "episodes_total"
+        case episodesOnNas = "episodes_on_nas"
+        case episodesDubbed = "episodes_dubbed"
+        case nas, ser7
+    }
+}
+
+struct EpisodeJobStatus: Codable, Hashable, Identifiable {
+    var id: String { "\(seasonNum ?? 0):\(episodeNum ?? 0):\(label ?? "")" }
+    let label: String?
+    let episodeNum: Int?
+    let seasonNum: Int?
+    let status: String
+    let progressPct: Double?
+    let detail: String?
+
+    enum CodingKeys: String, CodingKey {
+        case label, status, detail
+        case episodeNum = "episode_num"
+        case seasonNum = "season_num"
+        case progressPct = "progress_pct"
+    }
+}
+
+struct MediaJob: Codable, Hashable, Identifiable {
+    let id: String
+    let kind: String // download | voiceover | combo
+    let status: String
+    let phaseLabel: String
+    let title: String
+    let year: Int
+    let mediaType: String
+    let scopeLabel: String
+    let poster: String
+    let sourceServerId: String
+    let sourceServerName: String
+    let sourceRatingKey: String
+    let destPath: String
+    let progressPct: Double
+    let speedMbps: Double
+    let bytesDone: Int64
+    let bytesTotal: Int64
+    let episodesTotal: Int
+    let episodesDone: Int
+    let currentItemLabel: String
+    let episodesStatus: [EpisodeJobStatus]?
+    let error: String
+    let resultServerId: String
+    let resultRatingKey: String
+    let createdAt: Double
+    let updatedAt: Double
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, status, title, year, poster, error
+        case phaseLabel = "phase_label"
+        case mediaType = "media_type"
+        case scopeLabel = "scope_label"
+        case sourceServerId = "source_server_id"
+        case sourceServerName = "source_server_name"
+        case sourceRatingKey = "source_rating_key"
+        case destPath = "dest_path"
+        case progressPct = "progress_pct"
+        case speedMbps = "speed_mbps"
+        case bytesDone = "bytes_done"
+        case bytesTotal = "bytes_total"
+        case episodesTotal = "episodes_total"
+        case episodesDone = "episodes_done"
+        case currentItemLabel = "current_item_label"
+        case episodesStatus = "episodes_status"
+        case resultServerId = "result_server_id"
+        case resultRatingKey = "result_rating_key"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        kind = (try? c.decode(String.self, forKey: .kind)) ?? "download"
+        status = (try? c.decode(String.self, forKey: .status)) ?? "queued"
+        phaseLabel = (try? c.decode(String.self, forKey: .phaseLabel)) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        year = (try? c.decode(Int.self, forKey: .year)) ?? 0
+        mediaType = (try? c.decode(String.self, forKey: .mediaType)) ?? "movie"
+        scopeLabel = (try? c.decode(String.self, forKey: .scopeLabel)) ?? ""
+        poster = (try? c.decode(String.self, forKey: .poster)) ?? ""
+        sourceServerId = (try? c.decode(String.self, forKey: .sourceServerId)) ?? ""
+        sourceServerName = (try? c.decode(String.self, forKey: .sourceServerName)) ?? ""
+        sourceRatingKey = (try? c.decode(String.self, forKey: .sourceRatingKey)) ?? ""
+        destPath = (try? c.decode(String.self, forKey: .destPath)) ?? ""
+        progressPct = (try? c.decode(Double.self, forKey: .progressPct)) ?? 0
+        speedMbps = (try? c.decode(Double.self, forKey: .speedMbps)) ?? 0
+        bytesDone = (try? c.decode(Int64.self, forKey: .bytesDone)) ?? 0
+        bytesTotal = (try? c.decode(Int64.self, forKey: .bytesTotal)) ?? 0
+        episodesTotal = (try? c.decode(Int.self, forKey: .episodesTotal)) ?? 1
+        episodesDone = (try? c.decode(Int.self, forKey: .episodesDone)) ?? 0
+        currentItemLabel = (try? c.decode(String.self, forKey: .currentItemLabel)) ?? ""
+        episodesStatus = try? c.decode([EpisodeJobStatus].self, forKey: .episodesStatus)
+        error = (try? c.decode(String.self, forKey: .error)) ?? ""
+        resultServerId = (try? c.decode(String.self, forKey: .resultServerId)) ?? ""
+        resultRatingKey = (try? c.decode(String.self, forKey: .resultRatingKey)) ?? ""
+        createdAt = (try? c.decode(Double.self, forKey: .createdAt)) ?? 0
+        updatedAt = (try? c.decode(Double.self, forKey: .updatedAt)) ?? 0
+    }
+
+    var isActive: Bool {
+        let low = status.lowercased()
+        return !["done", "completed", "failed", "error", "stopped", "cancelled"].contains(low)
+    }
+
+    var isDone: Bool {
+        let low = status.lowercased()
+        return low == "done" || low == "completed"
+    }
+
+    var isFailed: Bool {
+        let low = status.lowercased()
+        return low == "failed" || low == "error"
+    }
+}
+
+struct JobsResponse: Codable {
+    let jobs: [MediaJob]
+    let nas: NasCapability?
+    let ser7: Ser7Capability?
+}
+
+struct JobLogResponse: Codable {
+    let log: String?
+    let lines: [String]?
+}
+
+struct JobSheetRequest: Identifiable, Hashable {
+    let id = UUID()
+    let mode: String // "download" | "voiceover"
+    let item: MediaCardItem
+    let source: MediaSource
+    let seasons: [SeasonItem]
+    let initialSeasonNum: Int?
+    let initialEpisode: EpisodeItem?
+}
+
+// MARK: - Player Preferences & Modes
+
+enum PlaybackDisplayMode: String, CaseIterable, Identifiable {
+    case lock60Hz = "lock_60hz"
+    case autoMatch = "auto_match"
+    case smooth60fps = "smooth_60fps"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .lock60Hz: return "60Hz"
+        case .autoMatch: return "Auto Hz"
+        case .smooth60fps: return "⚡ 60fps"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .lock60Hz: return "60Hz Mượt — Direct Play 4K HDR gốc (không chớp HDMI)"
+        case .autoMatch: return "Auto Hz Điện Ảnh — Tự khớp 24/50/60Hz & HDR Apple TV"
+        case .smooth60fps: return "⚡ 60fps Nội Suy Mượt — Nội suy 60fps qua máy chủ VAAPI"
+        }
+    }
+}
+
+enum VideoAspectMode: String, CaseIterable, Identifiable {
+    case fit
+    case zoom
+    case stretch
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .fit: return "Fit (Gốc)"
+        case .zoom: return "Zoom (Tràn viền)"
+        case .stretch: return "Stretch (Kéo giãn)"
+        }
+    }
+}
+
+struct SubtitleStylePrefs: Codable, Hashable {
+    var posPct: Double = 1.0          // 0..35 (% from bottom; 1% = letterbox bottom)
+    var scale: Double = 1.0           // 0.6..2.0
+    var colorHex: String = "#FFFFFF"
+    var bgOpacity: Double = 0.0       // 0..0.85
+    var edgeStyle: String = "outline" // outline | shadow | none
+
+    static let `default` = SubtitleStylePrefs()
+}
+
+// MARK: - Formatting Helpers
+
+enum PFFormat {
+    static func duration(_ ms: Int64?) -> String {
+        guard let ms, ms > 0 else { return "" }
+        let totalMin = Int((Double(ms) / 60_000.0).rounded())
+        let h = totalMin / 60
+        let m = totalMin % 60
+        return h > 0 ? "\(h)g \(m)p" : "\(m) phút"
+    }
+
+    static func clock(_ sec: Double) -> String {
+        guard sec.isFinite && sec >= 0 else { return "0:00" }
+        let s = Int(sec)
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        let r = s % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, r)
+        }
+        return String(format: "%d:%02d", m, r)
+    }
+
+    static func bytes(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "0 B" }
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var val = Double(bytes)
+        var i = 0
+        while val >= 1024 && i < units.count - 1 {
+            val /= 1024
+            i += 1
+        }
+        if val >= 100 || i < 2 {
+            return String(format: "%.0f %@", val, units[i])
+        }
+        return String(format: "%.1f %@", val, units[i])
+    }
+}

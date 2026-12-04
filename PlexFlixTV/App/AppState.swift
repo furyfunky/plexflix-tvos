@@ -1,0 +1,429 @@
+import SwiftUI
+import Combine
+
+struct PFToast: Identifiable, Equatable {
+    let id = UUID()
+    let message: String
+    let actionLabel: String?
+    let actionServerId: String?
+    let actionRatingKey: String?
+    let openTasks: Bool
+}
+
+@MainActor
+final class AppState: ObservableObject {
+    @Published var serverReady: Bool = false
+    @Published var discoveringServer: Bool = true
+    @Published var serverError: String? = nil
+    @Published var activeServerURL: String = APIClient.shared.baseURL
+
+    // Navigation & Filtering
+    @Published var activeSection: AppSection = .forYou
+    @Published var availFilter: AvailFilter = .all
+    @Published var sidebarExpanded: Bool = false
+
+    // Feed State + SWR Cache
+    @Published var feed: HomeFeedResponse? = nil
+    @Published var watchlistFeed: HomeFeedResponse? = nil
+    @Published var loadingFeed: Bool = false
+
+    // System, Status, Capabilities & Jobs
+    @Published var status: AppStatus? = nil
+    @Published var capabilities: SystemCapabilities? = nil
+    @Published var jobs: [MediaJob] = []
+    @Published var appSettings: AppSettings? = nil
+
+    // Modals & Full-Screen Presentation
+    @Published var selectedDetailItem: MediaCardItem? = nil
+    @Published var activeJobSheet: JobSheetRequest? = nil
+    @Published var activePlayback: ActivePlaybackLaunch? = nil
+    @Published var loadingPlayback: Bool = false
+    @Published var showServerSetup: Bool = false
+
+    // Toast
+    @Published var toast: PFToast? = nil
+
+    private var feedCache: [String: (Date, HomeFeedResponse)] = [:]
+    private var prevJobStatuses: [String: String] = [:]
+    private var pollingTask: Task<Void, Never>? = nil
+    private var toastTask: Task<Void, Never>? = nil
+    private let snapshotKey = "plexflix_tvos_home_snapshot_v1"
+
+    var hasActiveJobs: Bool {
+        jobs.contains(where: { $0.isActive })
+    }
+
+    var activeJobProgressPct: Int {
+        let active = jobs.filter { $0.isActive }
+        guard !active.isEmpty else { return 0 }
+        let avg = active.map { $0.progressPct }.reduce(0, +) / Double(active.count)
+        return max(1, min(99, Int(avg.rounded())))
+    }
+
+    var activeJobIsVoiceoverOrCombo: Bool {
+        jobs.contains(where: { $0.isActive && ($0.kind == "voiceover" || $0.kind == "combo") })
+    }
+
+    init() {
+        hydrateSnapshot()
+    }
+
+    // MARK: - Startup & Server Discovery
+
+    func bootstrap() async {
+        discoveringServer = true
+        serverError = nil
+        if let found = await APIClient.shared.autoDiscoverServer() {
+            activeServerURL = found
+            serverReady = true
+            discoveringServer = false
+            showServerSetup = false
+            await refreshAllInitial()
+            startBackgroundPolling()
+        } else {
+            discoveringServer = false
+            serverReady = false
+            serverError = "Không tìm thấy máy chủ PlexFlix trong mạng LAN. Hãy nhập địa chỉ server."
+            showServerSetup = true
+        }
+    }
+
+    func connectToServer(_ rawURL: String) async -> Bool {
+        let norm = APIClient.shared.normalizeBaseURL(rawURL)
+        guard !norm.isEmpty else { return false }
+        discoveringServer = true
+        serverError = nil
+        let ok = await APIClient.shared.probeServer(norm)
+        discoveringServer = false
+        if ok {
+            APIClient.shared.setActiveServerURL(norm)
+            activeServerURL = norm
+            serverReady = true
+            showServerSetup = false
+            feedCache.removeAll()
+            await refreshAllInitial()
+            startBackgroundPolling()
+            showToast("Đã kết nối tới \(norm)")
+            return true
+        } else {
+            serverError = "Không kết nối được tới \(norm)"
+            return false
+        }
+    }
+
+    private func refreshAllInitial() async {
+        async let f: Void = loadCurrentFeed(force: true)
+        async let s: Void = refreshStatus()
+        async let c: Void = refreshCapabilities()
+        async let j: Void = refreshJobs()
+        async let st: Void = refreshSettings()
+        _ = await (f, s, c, j, st)
+    }
+
+    // MARK: - Navigation & Feed Loading
+
+    func selectSection(_ section: AppSection) {
+        sidebarExpanded = false
+        if section == activeSection {
+            if section.isFeedTab {
+                Task { await loadCurrentFeed(force: true) }
+            }
+            return
+        }
+        activeSection = section
+        if section.isFeedTab {
+            Task { await loadCurrentFeed(force: false) }
+        } else if section == .watchlist {
+            Task { await loadWatchlistFeed(force: false) }
+        } else if section == .tasks || section == .settings {
+            Task {
+                await refreshCapabilities()
+                await refreshJobs()
+                await refreshStatus()
+                if section == .settings { await refreshSettings() }
+            }
+        }
+    }
+
+    func selectAvailFilter(_ filter: AvailFilter) {
+        if activeSection == .uhd {
+            activeSection = .forYou
+        }
+        availFilter = filter
+        if activeSection.isFeedTab {
+            Task { await loadCurrentFeed(force: false) }
+        }
+    }
+
+    func toggle4KTab() {
+        if activeSection == .uhd {
+            activeSection = .forYou
+        } else {
+            activeSection = .uhd
+        }
+        Task { await loadCurrentFeed(force: false) }
+    }
+
+    func loadCurrentFeed(force: Bool = false) async {
+        guard serverReady, activeSection.isFeedTab else { return }
+        let tab = activeSection.rawValue
+        let avail = availFilter.rawValue
+        let key = "\(tab):\(avail)"
+
+        if !force, let cached = feedCache[key], Date().timeIntervalSince(cached.0) < 60 {
+            feed = cached.1
+            loadingFeed = false
+            return
+        }
+
+        if feed == nil || feed?.tab != tab || feed?.availFilter != avail {
+            loadingFeed = true
+        }
+        do {
+            let res = try await APIClient.shared.fetchHome(tab: tab, avail: avail)
+            feedCache[key] = (Date(), res)
+            if activeSection.rawValue == tab && availFilter.rawValue == avail {
+                feed = res
+            }
+            if tab == "for_you" && avail == "all" {
+                persistSnapshot(res)
+            }
+        } catch {
+            if feed == nil {
+                showToast("Không tải được danh sách phim: \(error.localizedDescription)")
+            }
+        }
+        loadingFeed = false
+    }
+
+    func loadWatchlistFeed(force: Bool = false) async {
+        guard serverReady else { return }
+        if !force, let cached = feedCache["watchlist:all"], Date().timeIntervalSince(cached.0) < 45 {
+            watchlistFeed = cached.1
+            return
+        }
+        if let res = try? await APIClient.shared.fetchHome(tab: "watchlist", avail: "all") {
+            feedCache["watchlist:all"] = (Date(), res)
+            watchlistFeed = res
+        }
+    }
+
+    func invalidateFeeds() {
+        feedCache.removeAll()
+    }
+
+    // MARK: - Playback Trigger
+
+    func openItem(_ item: MediaCardItem) {
+        // Continue Watching episode card -> play directly!
+        if item.isEpisode == true,
+           let sid = item.serverId ?? item.availability.primary?.serverId, !sid.isEmpty,
+           let rk = item.ratingKey ?? item.availability.primary?.ratingKey, !rk.isEmpty {
+            Task { await startPlayback(serverId: sid, ratingKey: rk, startFromZero: false) }
+            return
+        }
+        selectedDetailItem = item
+    }
+
+    func playPrimarySource(of item: MediaCardItem, startFromZero: Bool = false) {
+        if let p = item.availability.primary {
+            Task { await startPlayback(serverId: p.serverId, ratingKey: p.ratingKey, startFromZero: startFromZero) }
+        } else if let sid = item.serverId, let rk = item.ratingKey, !sid.isEmpty, !rk.isEmpty {
+            Task { await startPlayback(serverId: sid, ratingKey: rk, startFromZero: startFromZero) }
+        } else {
+            selectedDetailItem = item
+        }
+    }
+
+    func startPlayback(serverId: String, ratingKey: String, startFromZero: Bool = false) async {
+        guard !loadingPlayback else { return }
+        loadingPlayback = true
+        do {
+            let pb = try await APIClient.shared.fetchPlayback(serverId: serverId, ratingKey: ratingKey)
+            if pb.mediaVersions.isEmpty {
+                showToast("Không tìm thấy file media trên server Plex")
+            } else {
+                activePlayback = ActivePlaybackLaunch(info: pb, startFromZero: startFromZero)
+            }
+        } catch {
+            showToast("Không mở được phim: \(error.localizedDescription)")
+        }
+        loadingPlayback = false
+    }
+
+    func handlePlaybackClosed() {
+        activePlayback = nil
+        invalidateFeeds()
+        Task {
+            await loadCurrentFeed(force: true)
+            await refreshStatus()
+        }
+    }
+
+    // MARK: - Watchlist Toggle
+
+    func toggleWatchlist(for item: MediaCardItem) async -> Bool {
+        let wasSaved = item.inWatchlist == true
+        let action = wasSaved ? "remove" : "add"
+        do {
+            let res = try await APIClient.shared.toggleWatchlist(action: action, item: item)
+            if res.ok == true {
+                invalidateFeeds()
+                showToast(wasSaved ? "Đã bỏ khỏi Watchlist Plex" : "Đã thêm vào Watchlist Plex")
+                Task { await loadCurrentFeed(force: true) }
+                return !wasSaved
+            } else {
+                showToast(res.error ?? "Không cập nhật được Watchlist")
+            }
+        } catch {
+            showToast("Lỗi Watchlist: \(error.localizedDescription)")
+        }
+        return wasSaved
+    }
+
+    // MARK: - Status, Capabilities & Jobs Polling
+
+    func refreshStatus() async {
+        guard serverReady else { return }
+        if let st = try? await APIClient.shared.fetchStatus() {
+            status = st
+        }
+    }
+
+    func refreshSettings() async {
+        guard serverReady else { return }
+        if let st = try? await APIClient.shared.fetchSettings() {
+            appSettings = st
+        }
+    }
+
+    func refreshCapabilities(force: Bool = false) async {
+        guard serverReady else { return }
+        if let cap = try? await APIClient.shared.fetchCapabilities(refresh: force) {
+            capabilities = cap
+        }
+    }
+
+    func refreshJobs(refreshCaps: Bool = false) async {
+        guard serverReady else { return }
+        guard let res = try? await APIClient.shared.fetchJobs(refreshCaps: refreshCaps) else { return }
+        if let nas = res.nas, let ser7 = res.ser7 {
+            capabilities = SystemCapabilities(nas: nas, ser7: ser7)
+        }
+        var completedAny = false
+        for job in res.jobs {
+            let prev = prevJobStatuses[job.id]
+            if let prev, !["done", "completed", "failed", "error", "stopped", "cancelled"].contains(prev) {
+                if job.isDone {
+                    completedAny = true
+                    let label = job.kind == "download"
+                        ? "Đã tải xong về NAS"
+                        : (job.kind == "combo" ? "Hoàn tất Tải NAS & Thuyết minh" : "Hoàn tất Thuyết minh Việt")
+                    if !job.resultServerId.isEmpty && !job.resultRatingKey.isEmpty {
+                        showToast("\(label): “\(job.title)”", actionLabel: "Phát ngay", serverId: job.resultServerId, ratingKey: job.resultRatingKey)
+                    } else {
+                        showToast("\(label): “\(job.title)”")
+                    }
+                } else if job.isFailed {
+                    showToast("Tác vụ “\(job.title)” gặp lỗi — mở Tác vụ để xem chi tiết", actionLabel: "Xem tác vụ", openTasks: true)
+                }
+            }
+        }
+        var nextMap: [String: String] = [:]
+        for j in res.jobs { nextMap[j.id] = j.status.lowercased() }
+        prevJobStatuses = nextMap
+        jobs = res.jobs
+
+        if completedAny {
+            invalidateFeeds()
+            await refreshStatus()
+            await loadCurrentFeed(force: true)
+        }
+    }
+
+    func triggerLibrarySync() async {
+        do {
+            _ = try await APIClient.shared.triggerSync()
+            showToast("Đang đồng bộ thư viện Plex…")
+            await refreshStatus()
+        } catch {
+            showToast("Không đồng bộ được: \(error.localizedDescription)")
+        }
+    }
+
+    private func startBackgroundPolling() {
+        pollingTask?.cancel()
+        pollingTask = Task { [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                let sleepSec: UInt64 = self.hasActiveJobs ? 3 : 15
+                try? await Task.sleep(nanoseconds: sleepSec * 1_000_000_000)
+                if Task.isCancelled { break }
+                if self.activePlayback != nil { continue }
+                tick += 1
+                await self.refreshJobs()
+                if tick % 2 == 0 {
+                    await self.refreshStatus()
+                }
+                if tick % 4 == 0 {
+                    await self.refreshCapabilities()
+                }
+            }
+        }
+    }
+
+    // MARK: - Toasts & Local Snapshot Cache
+
+    func showToast(
+        _ message: String,
+        actionLabel: String? = nil,
+        serverId: String? = nil,
+        ratingKey: String? = nil,
+        openTasks: Bool = false,
+        durationSec: Double = 4.2
+    ) {
+        toastTask?.cancel()
+        let item = PFToast(
+            message: message,
+            actionLabel: actionLabel,
+            actionServerId: serverId,
+            actionRatingKey: ratingKey,
+            openTasks: openTasks
+        )
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+            toast = item
+        }
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(durationSec * 1_000_000_000))
+            if !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    if self?.toast?.id == item.id {
+                        self?.toast = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func hydrateSnapshot() {
+        guard let data = UserDefaults.standard.data(forKey: snapshotKey),
+              let snap = try? JSONDecoder().decode(HomeFeedResponse.self, from: data) else { return }
+        feed = snap
+    }
+
+    private func persistSnapshot(_ res: HomeFeedResponse) {
+        let slim = HomeFeedResponse(
+            tab: res.tab,
+            availFilter: res.availFilter,
+            stats: res.stats,
+            hero: Array(res.hero.prefix(5)),
+            rows: res.rows.prefix(8).map {
+                FeedRow(id: $0.id, title: $0.title, subtitle: $0.subtitle, isContinue: $0.isContinue, items: Array($0.items.prefix(12)))
+            }
+        )
+        if let data = try? JSONEncoder().encode(slim) {
+            UserDefaults.standard.set(data, forKey: snapshotKey)
+        }
+    }
+}

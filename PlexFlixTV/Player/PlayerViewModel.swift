@@ -1,0 +1,1925 @@
+import Foundation
+import SwiftUI
+import UIKit
+import Combine
+
+// MARK: - Player Sheet & Resolved Track Models
+
+enum PlayerActiveSheet: String, Identifiable, Equatable {
+    case subtitles
+    case audio
+    case episodes
+    case options
+    case subtitleStyle
+
+    var id: String { rawValue }
+}
+
+struct ResolvedAudioOption: Identifiable, Hashable {
+    let id: String
+    let ordinal: Int
+    let mpvTrackId: Int?
+    let plexStream: AudioStreamInfo?
+    let label: String
+    let detailBadge: String
+    let langCode: String
+    let codec: String
+    let isSelected: Bool
+}
+
+struct ResolvedSubtitleOption: Identifiable, Hashable {
+    let id: String // stable key: "ext:<plexId>" | "emb:<plexId>" | "mpv:<id>"
+    let mpvTrackId: Int
+    let plexStream: SubtitleStreamInfo?
+    let label: String
+    let badge: String
+    let langCode: String
+    let isExternal: Bool
+    let isForced: Bool
+    let isVietnamese: Bool
+    let isEnglish: Bool
+    let isSelected: Bool
+}
+
+private struct EffectiveTrackPrefs {
+    var scopeKey: String = ""
+    var audioLang: String = ""
+    var audioTitleHint: String = ""
+    var audioCodec: String = ""
+    var audioOrdinal: Int = -1
+    var subSet: Bool = false
+    var subDisabled: Bool = false
+    var subLang: String = ""
+    var subTitleHint: String = ""
+    var subForced: Bool = false
+
+    init() {}
+
+    init(from saved: SavedTrackPrefs) {
+        self.scopeKey = saved.scopeKey
+        self.audioLang = saved.audioLang
+        self.audioTitleHint = saved.audioTitleHint
+        self.audioCodec = saved.audioCodec
+        self.audioOrdinal = saved.audioOrdinal
+        self.subSet = saved.subSet
+        self.subDisabled = saved.subDisabled
+        self.subLang = saved.subLang
+        self.subTitleHint = saved.subTitleHint
+        self.subForced = saved.subForced
+    }
+}
+
+// MARK: - Player ViewModel (3-Layer Cinema OSD, Dual-Mode Seek, Track Memory, Plex Sync)
+
+@MainActor
+final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
+
+    // MARK: - Presets
+
+    static let subPosPresets: [(pct: Double, label: String)] = [
+        (1.0, "Sát đáy (1%)"),
+        (4.0, "Thấp (4%)"),
+        (8.0, "Vừa (8%)"),
+        (14.0, "Cao (14%)"),
+        (20.0, "Rất cao (20%)")
+    ]
+
+    static let subScalePresets: [(scale: Double, label: String)] = [
+        (0.8, "0.8x"),
+        (1.0, "1.0x"),
+        (1.25, "1.25x"),
+        (1.55, "1.55x"),
+        (1.8, "1.8x")
+    ]
+
+    static let subColorPresets: [(hex: String, label: String)] = [
+        ("#FFFFFF", "Trắng"),
+        ("#FDE047", "Vàng dịu"),
+        ("#BAE6FD", "Xanh nhạt"),
+        ("#E2E8F0", "Xám sáng")
+    ]
+
+    static let subBgOpacityPresets: [(opacity: Double, label: String)] = [
+        (0.0, "0%"),
+        (0.35, "35%"),
+        (0.65, "65%"),
+        (0.85, "85%")
+    ]
+
+    static let subEdgePresets: [(style: String, label: String)] = [
+        ("outline", "Viền đen"),
+        ("shadow", "Đổ bóng"),
+        ("none", "Không viền")
+    ]
+
+    static let speedPresets: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+    static let seekBackPresets: [Int] = [5, 10, 15, 30, 60]
+    static let seekFwdPresets: [Int] = [5, 10, 15, 30, 60, 90]
+
+    // MARK: - Published Playback State
+
+    @Published var playbackInfo: PlaybackInfo
+    @Published var activeVersionIndex: Int = 0
+    @Published var displayMode: PlaybackDisplayMode = .lock60Hz
+    @Published var useProxyFallback: Bool = false
+    @Published var useCompatRemuxFallback: Bool = false
+    @Published var remuxStartOffsetSec: Double = 0.0
+
+    @Published var isPlaying: Bool = true
+    @Published var isBuffering: Bool = false
+    @Published var currentTimeSec: Double = 0.0
+    @Published var durationSec: Double = 1.0
+    @Published var errorMessage: String? = nil
+    @Published var toastMessage: String? = nil
+
+    // 3-Layer Cinema OSD State
+    @Published var showTopBanner: Bool = true
+    @Published var showScrubStrip: Bool = false
+    @Published var showControlMenu: Bool = false
+    @Published var playPulseIcon: String? = nil
+    @Published var activeSheet: PlayerActiveSheet? = nil
+
+    // Dual-Mode Seek State
+    @Published var quickSeekBadgeText: String? = nil
+    @Published var isPausedScrubbing: Bool = false
+    @Published var scrubTargetSec: Double = 0.0
+    @Published var scrubThumbImage: UIImage? = nil
+    @Published var scrubThumbLoading: Bool = false
+    @Published var scrubChapterTitle: String? = nil
+
+    // Tracks
+    @Published var mpvTracks: [MPVTrackItem] = []
+    @Published var selectedAudioOrdinal: Int = 0
+    @Published var selectedSubtitleKey: String = "off"
+    @Published var resolvedAudioTracks: [ResolvedAudioOption] = []
+    @Published var resolvedSubtitleTracks: [ResolvedSubtitleOption] = []
+
+    // Subtitle Style, Delay, Speed, Aspect, Seek Steps
+    @Published var subStyle: SubtitleStylePrefs = .default
+    @Published var subOffsetSec: Double = 0.0
+    @Published var currentSpeed: Double = 1.0
+    @Published var aspectMode: VideoAspectMode = .fit
+    @Published var seekBackSec: Int = 10
+    @Published var seekFwdSec: Int = 30
+
+    // Markers, Next Episode & Stats for Nerds
+    @Published var activeSkipMarker: MarkerInfo? = nil
+    @Published var showNextEpisodeCountdown: Bool = false
+    @Published var nextEpisodeCountdownSec: Int = 10
+    @Published var showStats: Bool = false
+    @Published var stats: MPVPlaybackStats = MPVPlaybackStats()
+    @Published var lastSyncLabel: String = "Đang đồng bộ Plex…"
+    @Published var activeStreamRouteLabel: String = "Direct"
+
+    // MARK: - Computed Properties
+
+    var currentVersion: MediaVersionInfo? {
+        guard !playbackInfo.mediaVersions.isEmpty else { return nil }
+        let idx = max(0, min(activeVersionIndex, playbackInfo.mediaVersions.count - 1))
+        return playbackInfo.mediaVersions[idx]
+    }
+
+    var audioStreams: [AudioStreamInfo] {
+        currentVersion?.audioStreams ?? []
+    }
+
+    var subtitleStreams: [SubtitleStreamInfo] {
+        currentVersion?.subtitleStreams ?? []
+    }
+
+    var isServerRemuxActive: Bool {
+        guard let v = currentVersion, !v.remuxUrl.isEmpty else { return false }
+        return useCompatRemuxFallback || displayMode == .smooth60fps
+    }
+
+    var is4KContent: Bool {
+        if stats.height >= 2000 { return true }
+        guard let v = currentVersion else { return false }
+        if v.is4k { return true }
+        let res = v.resolution.lowercased()
+        if res.contains("4k") || res.contains("2160") { return true }
+        return (v.videoStreams.first?.height ?? 0) >= 2000
+    }
+
+    var hdrBadgeLabel: String? {
+        guard displayMode != .smooth60fps && !useCompatRemuxFallback else { return nil }
+        guard let v = currentVersion else { return nil }
+        if v.videoStreams.first?.dovi == true { return "DoVi" }
+        if v.isHdr || v.videoStreams.first?.hdr == true { return "HDR" }
+        let trc = stats.colorTrc.lowercased()
+        if trc.contains("pq") || trc.contains("2084") || trc.contains("hlg") { return "HDR" }
+        return nil
+    }
+
+    var sourceFPS: Double {
+        if stats.fps >= 15.0 { return stats.fps }
+        let meta = currentVersion?.videoStreams.first?.frameRate ?? 23.976
+        return meta >= 15.0 ? meta : 23.976
+    }
+
+    var isHDRContent: Bool {
+        hdrBadgeLabel != nil
+    }
+
+    var showSubtitleStyleOverlay: Bool {
+        activeSheet == .subtitleStyle
+    }
+
+    var effectiveDisplayTimeSec: Double {
+        if isPausedScrubbing { return scrubTargetSec }
+        if let committed = lastCommittedSeekSec,
+           Date().timeIntervalSince(lastCommittedSeekDate) < 0.9,
+           abs(currentTimeSec - committed) > 2.5 {
+            return committed
+        }
+        return currentTimeSec
+    }
+
+    var currentSubtitleHudLiftPct: Double {
+        if showSubtitleStyleOverlay {
+            return 0.0
+        }
+        if showControlMenu {
+            return 20.0
+        }
+        if showScrubStrip || !isPlaying || isPausedScrubbing {
+            return 14.0
+        }
+        return 0.0
+    }
+
+    var subtitleStyleSummary: String {
+        let posStr = "\(Int(subStyle.posPct.rounded()))%"
+        let scaleStr = String(format: "%.2gx", subStyle.scale)
+        let offStr = formattedOffset(subOffsetSec)
+        return "\(posStr) · \(scaleStr) · \(offStr)"
+    }
+
+    // MARK: - Private Runtime State
+
+    private weak var controller: MPVMetalViewController?
+    private let startFromZeroInitial: Bool
+    private var hasStartedInitialLoad: Bool = false
+    private var isStoppedOrExited: Bool = false
+    private var wasUserPaused: Bool = false
+    private var didUserPickAudioManually: Bool = false
+    private var didUserPickSubManually: Bool = false
+    private var pendingSubtitleKey: String? = nil
+    private var sideloadedSubs: [SubtitleStreamInfo] = []
+    private var didSideloadForCurrentFile: Bool = false
+    private var trackPrefsMemory: EffectiveTrackPrefs = EffectiveTrackPrefs()
+
+    // Quick-Seek (Playing) burst state
+    private var isQuickSeeking: Bool = false
+    private var quickSeekTargetSec: Double = 0.0
+    private var quickSeekAccumSec: Int = 0
+    private var quickSeekRepeatCount: Int = 0
+    private var quickSeekLastDate: Date = .distantPast
+    private var quickSeekLastDir: Int = 0
+
+    // Paused Scrub burst state
+    private var scrubRepeatCount: Int = 0
+    private var scrubLastDate: Date = .distantPast
+    private var scrubLastDir: Int = 0
+    private var lastCommittedSeekSec: Double? = nil
+    private var lastCommittedSeekDate: Date = .distantPast
+
+    // Progress Sync throttling
+    private var lastProgressSyncDate: Date = .distantPast
+
+    // Thumbnail Preview Cache (NSCache 64 slots)
+    private let thumbCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 64
+        c.totalCostLimit = 32 * 1024 * 1024
+        return c
+    }()
+    private let thumbSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 6
+        cfg.timeoutIntervalForResource = 8
+        cfg.httpMaximumConnectionsPerHost = 6
+        return URLSession(configuration: cfg)
+    }()
+    private var activeThumbPrefix: String = ""
+    private var cachedThumbBuckets: Set<Int> = []
+    private var inFlightThumbKeys: Set<String> = []
+    private var currentWantedThumbBucket: Int = -1
+    private var displayedThumbBucket: Int = -1
+    private var lastThumbDispatchDate: Date = .distantPast
+    private var didPrewarmThumbs: Bool = false
+
+    // Cancellable Tasks
+    private var tickerTask: Task<Void, Never>?
+    private var bufferingDelayTask: Task<Void, Never>?
+    private var topBannerHideTask: Task<Void, Never>?
+    private var controlMenuHideTask: Task<Void, Never>?
+    private var playPulseHideTask: Task<Void, Never>?
+    private var quickSeekCommitTask: Task<Void, Never>?
+    private var quickSeekBadgeHideTask: Task<Void, Never>?
+    private var scrubCommitTask: Task<Void, Never>?
+    private var trailingThumbTask: Task<Void, Never>?
+    private var nextEpisodeTask: Task<Void, Never>?
+    private var toastHideTask: Task<Void, Never>?
+
+    // UserDefaults Keys
+    private static let udDisplayModeKey = "plexflix_tvos_display_mode_v1"
+    private static let udSubStyleKey = "plexflix_tvos_sub_style_v1"
+    private static let udSeekBackKey = "plexflix_tvos_seek_back_sec_v1"
+    private static let udSeekFwdKey = "plexflix_tvos_seek_fwd_sec_v1"
+    private static let udSubOffsetPrefix = "plexflix_tvos_sub_offset_"
+
+    // MARK: - Init & Deinit
+
+    init(launch: ActivePlaybackLaunch) {
+        self.playbackInfo = launch.info
+        self.startFromZeroInitial = launch.startFromZero
+        self.durationSec = max(1.0, Double(launch.info.durationMs) / 1000.0)
+        if let saved = launch.info.savedTrackPrefs {
+            self.trackPrefsMemory = EffectiveTrackPrefs(from: saved)
+        }
+        loadPreferences()
+        loadSubtitleOffsetForCurrentMedia()
+        rebuildResolvedTrackLists()
+        startTicker()
+    }
+
+    deinit {
+        tickerTask?.cancel()
+        bufferingDelayTask?.cancel()
+        topBannerHideTask?.cancel()
+        controlMenuHideTask?.cancel()
+        playPulseHideTask?.cancel()
+        quickSeekCommitTask?.cancel()
+        quickSeekBadgeHideTask?.cancel()
+        scrubCommitTask?.cancel()
+        trailingThumbTask?.cancel()
+        nextEpisodeTask?.cancel()
+        toastHideTask?.cancel()
+    }
+
+    // MARK: - MPVPlayerDelegate
+
+    func mpvDidAttachController(_ controller: MPVMetalViewController) {
+        self.controller = controller
+        guard !hasStartedInitialLoad else { return }
+        hasStartedInitialLoad = true
+        let initialStart = startFromZeroInitial ? 0.0 : max(0.0, Double(playbackInfo.viewOffsetMs) / 1000.0)
+        startStream(startSeconds: initialStart)
+    }
+
+    func mpvDidUpdateTime(_ seconds: Double) {
+        let absolute = isServerRemuxActive ? (remuxStartOffsetSec + seconds) : seconds
+        currentTimeSec = max(0.0, absolute)
+        if let committed = lastCommittedSeekSec, abs(currentTimeSec - committed) < 2.0 {
+            lastCommittedSeekSec = nil
+        }
+    }
+
+    func mpvDidUpdateDuration(_ seconds: Double) {
+        let metaDur = Double(playbackInfo.durationMs) / 1000.0
+        durationSec = max(seconds, metaDur, 1.0)
+    }
+
+    func mpvDidChangePause(_ isPaused: Bool) {
+        let nowPlaying = !isPaused
+        let shouldPulsePlay = nowPlaying && wasUserPaused
+        wasUserPaused = isPaused
+        isPlaying = nowPlaying
+
+        if isPaused {
+            bufferingDelayTask?.cancel()
+            isBuffering = false
+            quickSeekBadgeHideTask?.cancel()
+            quickSeekBadgeText = nil
+            topBannerHideTask?.cancel()
+            controlMenuHideTask?.cancel()
+            playPulseHideTask?.cancel()
+            playPulseIcon = nil
+
+            showTopBanner = true
+            showScrubStrip = true
+            pushSubtitleStyleToMPV()
+            reportDualProgress(state: "paused", force: true)
+        } else {
+            isPausedScrubbing = false
+            if !showControlMenu {
+                showScrubStrip = false
+                if shouldPulsePlay {
+                    topBannerHideTask?.cancel()
+                    showTopBanner = false
+                    triggerPlayPulse()
+                }
+            } else {
+                scheduleControlMenuAutoHide()
+            }
+            pushSubtitleStyleToMPV()
+            reportDualProgress(state: "playing", force: true)
+        }
+    }
+
+    func mpvDidChangeBuffering(_ buffering: Bool) {
+        bufferingDelayTask?.cancel()
+        if buffering && isPlaying {
+            // 700ms delayed spinner so rapid seeks NEVER flash a loading spinner
+            bufferingDelayTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if self.isPlaying {
+                    self.isBuffering = true
+                }
+            }
+        } else {
+            isBuffering = false
+        }
+    }
+
+    func mpvDidLoadFile() {
+        bufferingDelayTask?.cancel()
+        isBuffering = false
+        errorMessage = nil
+
+        // Apply cinema subtitle style, delay, speed, aspect ratio, and display criteria
+        pushSubtitleStyleToMPV()
+        controller?.setSubtitleDelay(isServerRemuxActive ? 0.0 : subOffsetSec)
+        controller?.setSpeed(currentSpeed)
+        controller?.setAspectMode(aspectMode)
+        controller?.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
+
+        // Sideload external text subtitles (and all text subs in server-remux/smooth60 mode)
+        if !didSideloadForCurrentFile {
+            didSideloadForCurrentFile = true
+            sideloadExternalSubtitles()
+        }
+
+        // Pre-warm scrub thumbnails (cur / cur+30 / cur+60)
+        if !didPrewarmThumbs {
+            didPrewarmThumbs = true
+            prewarmScrubThumbs()
+        }
+    }
+
+    func mpvDidUpdateTracks(_ tracks: [MPVTrackItem]) {
+        mpvTracks = tracks
+        rebuildResolvedTrackLists()
+        maybeAutoSelectAudio()
+        maybeAutoSelectSubtitle()
+    }
+
+    func mpvDidReachEOF() {
+        guard !isStoppedOrExited else { return }
+        bufferingDelayTask?.cancel()
+        isBuffering = false
+        isPlaying = false
+        reportDualProgress(state: "stopped", timeOverrideSec: durationSec, force: true)
+        maybeStartNextEpisodeCountdown()
+    }
+
+    func mpvDidFail(message: String) {
+        guard !isStoppedOrExited else { return }
+        bufferingDelayTask?.cancel()
+        isBuffering = false
+
+        let resumePos = currentTimeSec
+        let version = currentVersion
+
+        // Cascade Step 1: Primary (Direct/Proxy) -> Alternate (Proxy/Direct)
+        if !useProxyFallback && !useCompatRemuxFallback,
+           let v = version, !v.proxyUrl.isEmpty, !v.directUrl.isEmpty {
+            useProxyFallback = true
+            pendingSubtitleKey = selectedSubtitleKey
+            showPlayerToast("Đang chuyển sang đường truyền dự phòng…")
+            startStream(startSeconds: resumePos)
+            return
+        }
+
+        // Cascade Step 2: Fallback to 1080p H.264 compat remux stream
+        if !useCompatRemuxFallback, let v = version, !v.remuxUrl.isEmpty {
+            useCompatRemuxFallback = true
+            pendingSubtitleKey = selectedSubtitleKey
+            showPlayerToast("Đang chuyển luồng tương thích 1080p H.264…")
+            startStream(startSeconds: resumePos)
+            return
+        }
+
+        // Cascade Step 3: Surface friendly error with recovery actions
+        errorMessage = "Không thể phát nguồn video này (\(message)). Hãy thử lại hoặc đổi nguồn trong Tuỳ chọn."
+        showTopBanner = true
+    }
+
+    // MARK: - Stream Startup & URL Priority
+
+    func retryCurrentStream() {
+        errorMessage = nil
+        pendingSubtitleKey = selectedSubtitleKey
+        startStream(startSeconds: currentTimeSec)
+    }
+
+    private func startStream(startSeconds: Double) {
+        guard let controller else { return }
+        guard let version = currentVersion else {
+            errorMessage = "Không tìm thấy phiên bản media hợp lệ trên máy chủ Plex."
+            return
+        }
+
+        cancelSeekTasks()
+        errorMessage = nil
+        didSideloadForCurrentFile = false
+        didUserPickAudioManually = false
+        didUserPickSubManually = false
+        sideloadedSubs = []
+        mpvTracks = []
+        bufferingDelayTask?.cancel()
+        isBuffering = false
+        wasUserPaused = false
+        isPlaying = true
+        durationSec = max(1.0, Double(playbackInfo.durationMs) / 1000.0)
+        currentTimeSec = max(0.0, startSeconds)
+
+        // Apply saved audio ordinal hint BEFORE building server-remux URL so ffmpeg muxes the right track!
+        if isServerRemuxActive && selectedAudioOrdinal == 0 {
+            if let preferredOrd = bestAudioOrdinalForRemux() {
+                selectedAudioOrdinal = preferredOrd
+            }
+        }
+
+        let isCompatRemux = useCompatRemuxFallback && !version.remuxUrl.isEmpty
+        let isSmooth60 = !isCompatRemux && displayMode == .smooth60fps && !version.remuxUrl.isEmpty
+        let isServerRemux = isCompatRemux || isSmooth60
+        remuxStartOffsetSec = isServerRemux ? max(0.0, startSeconds) : 0.0
+
+        let direct = version.directUrl
+        let isLanDirect = direct.contains("://192.168.")
+            || direct.contains("://10.")
+            || direct.contains("://127.")
+            || direct.contains("://192-168-")
+            || direct.contains("://10-")
+        let isRemoteServer = !direct.isEmpty && !isLanDirect
+        let preferResilientProxy = isRemoteServer && !version.proxyUrl.isEmpty
+
+        let targetURL: URL?
+        if isCompatRemux {
+            activeStreamRouteLabel = "Compat 1080p"
+            targetURL = APIClient.shared.resolveURL(
+                "\(version.remuxUrl)?start=\(Int(remuxStartOffsetSec))&audio_ordinal=\(selectedAudioOrdinal)&compat=1"
+            )
+        } else if isSmooth60 {
+            activeStreamRouteLabel = "VAAPI 60fps"
+            targetURL = APIClient.shared.resolveURL(
+                "\(version.remuxUrl)?smooth60=1&start=\(Int(remuxStartOffsetSec))&audio_ordinal=\(selectedAudioOrdinal)"
+            )
+        } else if preferResilientProxy && !useProxyFallback {
+            activeStreamRouteLabel = "Proxy LAN"
+            targetURL = APIClient.shared.resolveURL(version.proxyUrl)
+        } else if !preferResilientProxy && !useProxyFallback && !direct.isEmpty {
+            activeStreamRouteLabel = "Direct LAN"
+            targetURL = URL(string: direct)
+        } else if preferResilientProxy && useProxyFallback && !direct.isEmpty {
+            activeStreamRouteLabel = "Direct Fallback"
+            targetURL = URL(string: direct)
+        } else {
+            activeStreamRouteLabel = "Proxy Fallback"
+            targetURL = APIClient.shared.resolveURL(version.proxyUrl)
+        }
+
+        guard let streamURL = targetURL else {
+            errorMessage = "Địa chỉ luồng phát không hợp lệ."
+            return
+        }
+
+        // Clean cinema start: NEVER auto-open control menu; show subtle top banner for 2.5s
+        hideOverlaysForCleanStart()
+        flashTopBanner(durationSec: 2.5)
+
+        controller.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
+        controller.applySubtitleStyle(subStyle, hudLiftPct: currentSubtitleHudLiftPct)
+        controller.setSpeed(currentSpeed)
+        controller.setAspectMode(aspectMode)
+
+        let mpvStartSec = isServerRemux ? 0.0 : max(0.0, startSeconds)
+        var extraHeaders: [String] = []
+        if let token = playbackInfo.plexSync?.token, !token.isEmpty {
+            extraHeaders.append("X-Plex-Token: \(token)")
+        }
+        controller.loadURL(streamURL, startSeconds: mpvStartSec, headers: extraHeaders)
+    }
+
+    // MARK: - 3-Layer Cinema OSD Actions
+
+    private func hideOverlaysForCleanStart() {
+        controlMenuHideTask?.cancel()
+        playPulseHideTask?.cancel()
+        showControlMenu = false
+        showScrubStrip = false
+        activeSheet = nil
+        playPulseIcon = nil
+        quickSeekBadgeText = nil
+        isPausedScrubbing = false
+        showNextEpisodeCountdown = false
+        nextEpisodeTask?.cancel()
+        pushSubtitleStyleToMPV()
+    }
+
+    func flashTopBanner(durationSec: Double = 2.5) {
+        topBannerHideTask?.cancel()
+        showTopBanner = true
+        guard !showControlMenu && isPlaying else { return }
+        topBannerHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(durationSec * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            if !self.showControlMenu && self.isPlaying {
+                self.showTopBanner = false
+            }
+        }
+    }
+
+    func openControlMenu() {
+        if isPausedScrubbing {
+            commitPausedScrub(andResume: false)
+        }
+        topBannerHideTask?.cancel()
+        playPulseHideTask?.cancel()
+        playPulseIcon = nil
+        showTopBanner = true
+        showScrubStrip = true
+        showControlMenu = true
+        pushSubtitleStyleToMPV()
+        scheduleControlMenuAutoHide()
+    }
+
+    func closeControlMenu() {
+        guard showControlMenu else { return }
+        controlMenuHideTask?.cancel()
+        showControlMenu = false
+        activeSheet = nil
+
+        if !isPlaying {
+            // Stay in clean pause mode: timeline strip + top title + crisp pause icon, ZERO full-screen dim
+            showTopBanner = true
+            showScrubStrip = true
+        } else {
+            showTopBanner = false
+            if !isPausedScrubbing {
+                showScrubStrip = false
+            }
+        }
+        pushSubtitleStyleToMPV()
+    }
+
+    func scheduleControlMenuAutoHide() {
+        controlMenuHideTask?.cancel()
+        guard showControlMenu && activeSheet == nil && isPlaying else { return }
+        controlMenuHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            if self.showControlMenu && self.activeSheet == nil && self.isPlaying {
+                self.closeControlMenu()
+            }
+        }
+    }
+
+    func openSheet(_ sheet: PlayerActiveSheet) {
+        controlMenuHideTask?.cancel()
+        activeSheet = sheet
+        pushSubtitleStyleToMPV()
+    }
+
+    func closeActiveSheet() {
+        activeSheet = nil
+        pushSubtitleStyleToMPV()
+        if showControlMenu {
+            scheduleControlMenuAutoHide()
+        }
+    }
+
+    func togglePlayPause() {
+        if isPausedScrubbing {
+            commitPausedScrub(andResume: true)
+            return
+        }
+        if isQuickSeeking {
+            commitQuickSeekNow()
+        }
+        controller?.togglePause()
+    }
+
+    private func triggerPlayPulse() {
+        playPulseHideTask?.cancel()
+        playPulseIcon = "play.fill"
+        playPulseHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.playPulseIcon = nil
+        }
+    }
+
+    // MARK: - Dual-Mode Seek (Playing Quick-Seek vs Paused Scrub + Thumbnails)
+
+    func handleHorizontalSeek(forward: Bool) {
+        if isPlaying {
+            stepQuickSeekWhilePlaying(direction: forward ? 1 : -1)
+        } else {
+            stepPausedScrub(direction: forward ? 1 : -1)
+        }
+    }
+
+    private func stepQuickSeekWhilePlaying(direction: Int) {
+        let now = Date()
+        let dur = max(1.0, durationSec)
+
+        let sameDirBurst = quickSeekLastDir == direction && now.timeIntervalSince(quickSeekLastDate) < 0.9
+        if !sameDirBurst {
+            quickSeekRepeatCount = 0
+            quickSeekAccumSec = 0
+        }
+        quickSeekRepeatCount += 1
+        quickSeekLastDate = now
+        quickSeekLastDir = direction
+
+        let baseSec = Double(direction < 0 ? seekBackSec : seekFwdSec)
+        let stepSec: Double
+        switch quickSeekRepeatCount {
+        case 1...2: stepSec = baseSec
+        case 3...5: stepSec = max(baseSec, 30.0)
+        case 6...10: stepSec = max(baseSec, 60.0)
+        default: stepSec = 120.0
+        }
+
+        if !isQuickSeeking {
+            let basePos: Double
+            if let committed = lastCommittedSeekSec, now.timeIntervalSince(lastCommittedSeekDate) < 1.0 {
+                basePos = committed
+            } else {
+                basePos = currentTimeSec
+            }
+            quickSeekTargetSec = min(dur, max(0.0, basePos))
+            isQuickSeeking = true
+        }
+
+        quickSeekTargetSec = min(dur, max(0.0, quickSeekTargetSec + Double(direction) * stepSec))
+        quickSeekAccumSec += max(1, Int(stepSec.rounded()))
+
+        // Distraction-free pill ONLY — NEVER pop up scrubStrip or lift subtitles!
+        quickSeekBadgeText = direction < 0 ? "« -\(quickSeekAccumSec)s" : "+\(quickSeekAccumSec)s »"
+
+        quickSeekBadgeHideTask?.cancel()
+        quickSeekBadgeHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 750_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.quickSeekBadgeText = nil
+        }
+
+        quickSeekCommitTask?.cancel()
+        quickSeekCommitTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 260_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.commitQuickSeekNow()
+        }
+    }
+
+    private func commitQuickSeekNow() {
+        guard isQuickSeeking else { return }
+        quickSeekCommitTask?.cancel()
+        let target = min(durationSec, max(0.0, quickSeekTargetSec))
+        isQuickSeeking = false
+        commitSeek(to: target)
+    }
+
+    private func stepPausedScrub(direction: Int) {
+        let now = Date()
+        let dur = max(1.0, durationSec)
+
+        if now.timeIntervalSince(scrubLastDate) > 0.9 || (scrubLastDir != 0 && scrubLastDir != direction) {
+            scrubRepeatCount = 0
+        }
+        scrubRepeatCount += 1
+        scrubLastDate = now
+        scrubLastDir = direction
+
+        let stepSec: Double
+        switch scrubRepeatCount {
+        case 1...2: stepSec = 5.0
+        case 3...5: stepSec = 15.0
+        case 6...10: stepSec = 30.0
+        case 11...16: stepSec = 60.0
+        default: stepSec = 120.0
+        }
+
+        if !isPausedScrubbing {
+            let basePos: Double
+            if let committed = lastCommittedSeekSec, now.timeIntervalSince(lastCommittedSeekDate) < 1.0 {
+                basePos = committed
+            } else {
+                basePos = currentTimeSec
+            }
+            scrubTargetSec = min(dur, max(0.0, basePos))
+            isPausedScrubbing = true
+        }
+
+        scrubTargetSec = min(dur, max(0.0, scrubTargetSec + Double(direction) * stepSec))
+        scrubChapterTitle = findChapterTitle(at: scrubTargetSec)
+        showScrubStrip = true
+        pushSubtitleStyleToMPV()
+
+        requestScrubThumbnail(for: scrubTargetSec)
+
+        // Single debounced seek 500ms after last tap (or immediate commit + resume on Select!)
+        scrubCommitTask?.cancel()
+        scrubCommitTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.commitPausedScrub(andResume: false)
+        }
+    }
+
+    func commitPausedScrub(andResume: Bool) {
+        guard isPausedScrubbing else {
+            if andResume { controller?.play() }
+            return
+        }
+        scrubCommitTask?.cancel()
+        let target = min(durationSec, max(0.0, scrubTargetSec))
+        isPausedScrubbing = false
+        scrubRepeatCount = 0
+        scrubLastDir = 0
+        commitSeek(to: target)
+
+        if andResume {
+            controller?.play()
+        }
+    }
+
+    func commitSeek(to targetSec: Double) {
+        let clamped = min(max(0.0, targetSec), max(1.0, durationSec))
+        lastCommittedSeekSec = clamped
+        lastCommittedSeekDate = Date()
+        currentTimeSec = clamped
+
+        if isServerRemuxActive {
+            pendingSubtitleKey = selectedSubtitleKey
+            startStream(startSeconds: clamped)
+        } else {
+            controller?.seek(to: clamped)
+        }
+        reportDualProgress(state: isPlaying ? "playing" : "paused", timeOverrideSec: clamped, force: true)
+    }
+
+    private func cancelSeekTasks() {
+        quickSeekCommitTask?.cancel()
+        quickSeekBadgeHideTask?.cancel()
+        scrubCommitTask?.cancel()
+        trailingThumbTask?.cancel()
+        isQuickSeeking = false
+        quickSeekRepeatCount = 0
+        quickSeekAccumSec = 0
+        quickSeekLastDir = 0
+        isPausedScrubbing = false
+        scrubRepeatCount = 0
+        scrubLastDir = 0
+    }
+
+    // MARK: - Scrub Thumbnails (10s buckets, NSCache 64 slots, Leading+Trailing Throttle)
+
+    private func ensureThumbPrefix(_ prefix: String) {
+        if activeThumbPrefix != prefix {
+            activeThumbPrefix = prefix
+            cachedThumbBuckets.removeAll()
+            displayedThumbBucket = -1
+            currentWantedThumbBucket = -1
+            lastThumbDispatchDate = .distantPast
+            scrubThumbImage = nil
+        }
+    }
+
+    private func prewarmScrubThumbs() {
+        guard let version = currentVersion, !version.partId.isEmpty else { return }
+        let sid = playbackInfo.serverId
+        let rk = playbackInfo.ratingKey
+        let partId = version.partId
+        guard !sid.isEmpty, !rk.isEmpty else { return }
+
+        let prefix = "\(sid):\(rk):\(partId):"
+        ensureThumbPrefix(prefix)
+
+        let dur = max(1.0, durationSec)
+        let cur = min(dur, max(0.0, currentTimeSec))
+        let targets = [cur, min(dur, cur + 30.0), min(dur, cur + 60.0)]
+            .map { Int(((($0 + 5.0) / 10.0)).rounded(.down)) * 10 }
+        var seen = Set<Int>()
+        for bucket in targets where seen.insert(bucket).inserted {
+            fetchScrubThumb(prefix: prefix, serverId: sid, ratingKey: rk, partId: partId, bucket: bucket)
+        }
+    }
+
+    private func requestScrubThumbnail(for targetSec: Double) {
+        guard let version = currentVersion, !version.partId.isEmpty else { return }
+        let sid = playbackInfo.serverId
+        let rk = playbackInfo.ratingKey
+        let partId = version.partId
+        guard !sid.isEmpty, !rk.isEmpty else { return }
+
+        let prefix = "\(sid):\(rk):\(partId):"
+        ensureThumbPrefix(prefix)
+
+        let bucket = Int(((max(0.0, targetSec) + 5.0) / 10.0).rounded(.down)) * 10
+        currentWantedThumbBucket = bucket
+        let cacheKey = "\(prefix)\(bucket)"
+
+        if let hit = thumbCache.object(forKey: cacheKey as NSString) {
+            trailingThumbTask?.cancel()
+            scrubThumbImage = hit
+            scrubThumbLoading = false
+            displayedThumbBucket = bucket
+            return
+        }
+
+        // Keep nearest cached frame visible while fetching (NEVER flash blank)
+        if let nearest = findNearestCachedThumb(prefix: prefix, targetBucket: bucket) {
+            if scrubThumbImage == nil || displayedThumbBucket < 0 ||
+                abs(nearest.bucket - bucket) < abs(displayedThumbBucket - bucket) {
+                scrubThumbImage = nearest.image
+                displayedThumbBucket = nearest.bucket
+            }
+            scrubThumbLoading = false
+        } else if scrubThumbImage == nil {
+            scrubThumbLoading = true
+        }
+
+        trailingThumbTask?.cancel()
+        let now = Date()
+        if now.timeIntervalSince(lastThumbDispatchDate) >= 0.22 {
+            lastThumbDispatchDate = now
+            fetchScrubThumb(prefix: prefix, serverId: sid, ratingKey: rk, partId: partId, bucket: bucket)
+        } else {
+            trailingThumbTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if self.activeThumbPrefix == prefix &&
+                    self.currentWantedThumbBucket == bucket &&
+                    self.thumbCache.object(forKey: cacheKey as NSString) == nil {
+                    self.lastThumbDispatchDate = Date()
+                    self.fetchScrubThumb(prefix: prefix, serverId: sid, ratingKey: rk, partId: partId, bucket: bucket)
+                }
+            }
+        }
+    }
+
+    private func findNearestCachedThumb(prefix: String, targetBucket: Int) -> (bucket: Int, image: UIImage)? {
+        var bestBucket = -1
+        var bestDist = Int.max
+        var bestImg: UIImage?
+        for b in cachedThumbBuckets {
+            let d = abs(b - targetBucket)
+            if d < bestDist, let img = thumbCache.object(forKey: "\(prefix)\(b)" as NSString) {
+                bestDist = d
+                bestBucket = b
+                bestImg = img
+            }
+        }
+        return bestImg.map { (bestBucket, $0) }
+    }
+
+    private func fetchScrubThumb(prefix: String, serverId: String, ratingKey: String, partId: String, bucket: Int) {
+        let cacheKey = "\(prefix)\(bucket)"
+        if thumbCache.object(forKey: cacheKey as NSString) != nil { return }
+        if !inFlightThumbKeys.insert(cacheKey).inserted { return }
+
+        let encSid = serverId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? serverId
+        let encRk = ratingKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ratingKey
+        let encPart = partId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? partId
+        guard let url = APIClient.shared.resolveURL("/api/thumb/\(encSid)/\(encRk)/\(encPart)?t=\(bucket)") else {
+            inFlightThumbKeys.remove(cacheKey)
+            return
+        }
+
+        Task { [weak self] in
+            defer {
+                self?.inFlightThumbKeys.remove(cacheKey)
+            }
+            guard let self else { return }
+            do {
+                let (data, response) = try await self.thumbSession.data(from: url)
+                guard let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      data.count > 400,
+                      let img = UIImage(data: data) else {
+                    return
+                }
+                guard self.activeThumbPrefix == prefix else { return }
+                let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
+                self.thumbCache.setObject(img, forKey: cacheKey as NSString, cost: max(1, cost))
+                self.cachedThumbBuckets.insert(bucket)
+
+                let wanted = self.currentWantedThumbBucket
+                let shouldApply = wanted < 0
+                    || bucket == wanted
+                    || self.displayedThumbBucket < 0
+                    || self.scrubThumbImage == nil
+                    || abs(bucket - wanted) < abs(self.displayedThumbBucket - wanted)
+                if shouldApply {
+                    self.scrubThumbImage = img
+                    self.scrubThumbLoading = false
+                    self.displayedThumbBucket = bucket
+                }
+            } catch {
+                // Ignore transient thumbnail errors gracefully
+            }
+        }
+    }
+
+    // MARK: - External Subtitles Sideloading & Smart Track Resolution
+
+    private func sideloadExternalSubtitles() {
+        guard let controller, let version = currentVersion else { return }
+        let remuxActive = isServerRemuxActive
+        var added: [SubtitleStreamInfo] = []
+
+        for s in version.subtitleStreams {
+            guard !s.imageBased, !s.vttUrl.isEmpty else { continue }
+            guard s.external || remuxActive else { continue }
+
+            let relURL: String
+            if remuxActive {
+                let startSecInt = Int(remuxStartOffsetSec)
+                let vttOffsetMs = Int(((-remuxStartOffsetSec) + subOffsetSec) * 1000.0)
+                relURL = "\(s.vttUrl)?start=\(startSecInt)&offset_ms=\(vttOffsetMs)"
+            } else {
+                relURL = s.vttUrl
+            }
+
+            guard let resolved = APIClient.shared.resolveURL(relURL) else { continue }
+            let lang = !s.languageCode.isEmpty ? s.languageCode : (s.languageTag ?? "und")
+            controller.addExternalSubtitle(url: resolved, title: s.cleanLabel, lang: lang, select: false)
+            added.append(s)
+        }
+        sideloadedSubs = added
+    }
+
+    private func rebuildResolvedTrackLists() {
+        // 1. Audio Tracks
+        let plexAudios = audioStreams
+        let mpvAudios = mpvTracks.filter { $0.type == "audio" }
+
+        if isServerRemuxActive && plexAudios.count > 1 {
+            resolvedAudioTracks = plexAudios.enumerated().map { idx, stream in
+                let codec = stream.codec.uppercased()
+                let ch = stream.channelLabel
+                let badge = [codec, ch].filter { !$0.isEmpty }.joined(separator: " · ")
+                return ResolvedAudioOption(
+                    id: "remux:\(idx)",
+                    ordinal: idx,
+                    mpvTrackId: nil,
+                    plexStream: stream,
+                    label: stream.cleanLabel,
+                    detailBadge: badge,
+                    langCode: !stream.languageCode.isEmpty ? stream.languageCode : stream.language,
+                    codec: stream.codec,
+                    isSelected: idx == selectedAudioOrdinal
+                )
+            }
+        } else if !mpvAudios.isEmpty {
+            var options: [ResolvedAudioOption] = []
+            for (idx, tr) in mpvAudios.enumerated() {
+                let plexA = idx < plexAudios.count ? plexAudios[idx] : nil
+                let label: String
+                if let plexA {
+                    label = plexA.cleanLabel
+                } else if !tr.title.isEmpty {
+                    label = tr.title
+                } else if !tr.lang.isEmpty {
+                    label = "\(tr.lang.uppercased()) (\(tr.codec.uppercased()))"
+                } else {
+                    label = "Âm thanh #\(idx + 1)"
+                }
+                let codecStr = !(plexA?.codec.isEmpty ?? true) ? (plexA?.codec ?? "") : tr.codec
+                let chStr = plexA?.channelLabel ?? ""
+                let badge = [codecStr.uppercased(), chStr].filter { !$0.isEmpty }.joined(separator: " · ")
+                let lang = !(plexA?.languageCode.isEmpty ?? true)
+                    ? (plexA?.languageCode ?? "")
+                    : (!(plexA?.language.isEmpty ?? true) ? (plexA?.language ?? "") : tr.lang)
+
+                if tr.isSelected {
+                    selectedAudioOrdinal = idx
+                }
+                options.append(
+                    ResolvedAudioOption(
+                        id: "mpv_a:\(tr.id)",
+                        ordinal: idx,
+                        mpvTrackId: tr.id,
+                        plexStream: plexA,
+                        label: label,
+                        detailBadge: badge,
+                        langCode: lang,
+                        codec: codecStr,
+                        isSelected: tr.isSelected
+                    )
+                )
+            }
+            resolvedAudioTracks = options
+        } else {
+            resolvedAudioTracks = plexAudios.enumerated().map { idx, stream in
+                let badge = [stream.codec.uppercased(), stream.channelLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+                return ResolvedAudioOption(
+                    id: "meta_a:\(idx)",
+                    ordinal: idx,
+                    mpvTrackId: idx + 1,
+                    plexStream: stream,
+                    label: stream.cleanLabel,
+                    detailBadge: badge,
+                    langCode: !stream.languageCode.isEmpty ? stream.languageCode : stream.language,
+                    codec: stream.codec,
+                    isSelected: idx == selectedAudioOrdinal
+                )
+            }
+        }
+
+        // 2. Subtitle Tracks
+        let mpvSubs = mpvTracks.filter { $0.type == "sub" }
+        let embeddedPlexSubs = subtitleStreams.filter { !$0.external }
+        var extCursor = 0
+        var embCursor = 0
+        var subOptions: [ResolvedSubtitleOption] = []
+        var activeSubKey = "off"
+
+        for (idx, tr) in mpvSubs.enumerated() {
+            let matchedPlex: SubtitleStreamInfo?
+            let stableKey: String
+
+            if tr.isExternal {
+                let byTitle = sideloadedSubs.first(where: { $0.cleanLabel == tr.title })
+                let byOrder = extCursor < sideloadedSubs.count ? sideloadedSubs[extCursor] : nil
+                extCursor += 1
+                matchedPlex = byTitle ?? byOrder
+                stableKey = matchedPlex.map { "ext:\($0.id)" } ?? "mpv:\(tr.id)"
+            } else {
+                let curOrd = embCursor
+                embCursor += 1
+                let byEmbOrd = embeddedPlexSubs.first(where: { $0.embeddedSubOrdinal == curOrd })
+                let byIndex = curOrd < embeddedPlexSubs.count ? embeddedPlexSubs[curOrd] : nil
+                matchedPlex = byEmbOrd ?? byIndex
+                stableKey = matchedPlex.map { "emb:\($0.id)" } ?? "mpv:\(tr.id)"
+            }
+
+            let langCode = !(matchedPlex?.languageCode.isEmpty ?? true)
+                ? (matchedPlex?.languageCode ?? "")
+                : (!(matchedPlex?.languageTag?.isEmpty ?? true) ? (matchedPlex?.languageTag ?? "") : tr.lang)
+            let langName = matchedPlex?.language ?? ""
+            let title = !(matchedPlex?.title.isEmpty ?? true) ? (matchedPlex?.title ?? "") : tr.title
+            let displayTitle = matchedPlex?.displayTitle ?? ""
+
+            let isVi = Self.isVietnamese(langCode: langCode, lang: langName, title: title, displayTitle: displayTitle)
+            let isEn = Self.isEnglish(langCode: langCode, lang: langName, title: title, displayTitle: displayTitle)
+            let isForced = tr.isForced || (matchedPlex?.forced == true) || Self.hasForcedKeyword(title, displayTitle)
+
+            let label: String
+            if let matchedPlex {
+                label = matchedPlex.cleanLabel
+            } else if !tr.title.isEmpty {
+                label = tr.title
+            } else if !tr.lang.isEmpty {
+                label = "Phụ đề (\(tr.lang.uppercased()))"
+            } else {
+                label = "Phụ đề #\(idx + 1)"
+            }
+
+            var badgeParts: [String] = []
+            let codecUp = (!(matchedPlex?.codec.isEmpty ?? true) ? (matchedPlex?.codec ?? "") : tr.codec).uppercased()
+            if !codecUp.isEmpty { badgeParts.append(codecUp) }
+            if tr.isExternal { badgeParts.append("Rời") }
+            if isForced { badgeParts.append("Forced") }
+
+            if tr.isSelected {
+                activeSubKey = stableKey
+            }
+
+            subOptions.append(
+                ResolvedSubtitleOption(
+                    id: stableKey,
+                    mpvTrackId: tr.id,
+                    plexStream: matchedPlex,
+                    label: label,
+                    badge: badgeParts.joined(separator: " · "),
+                    langCode: langCode,
+                    isExternal: tr.isExternal,
+                    isForced: isForced,
+                    isVietnamese: isVi,
+                    isEnglish: isEn,
+                    isSelected: tr.isSelected
+                )
+            )
+        }
+
+        resolvedSubtitleTracks = subOptions
+        selectedSubtitleKey = activeSubKey
+    }
+
+    private func bestAudioOrdinalForRemux() -> Int? {
+        let prefs = trackPrefsMemory
+        let wantLang = Self.normalizeAscii(prefs.audioLang)
+        let wantHint = Self.normalizeAscii(prefs.audioTitleHint)
+        let wantCodec = Self.normalizeAscii(prefs.audioCodec)
+        let wantOrd = prefs.audioOrdinal
+        guard !wantLang.isEmpty || !wantHint.isEmpty || !wantCodec.isEmpty || wantOrd >= 0 else {
+            return nil
+        }
+
+        let wantDub = Self.isDubHint(wantHint)
+        var bestOrd: Int?
+        var bestScore = 0
+        for (idx, a) in audioStreams.enumerated() {
+            let aLang = Self.normalizeAscii(!a.languageCode.isEmpty ? a.languageCode : a.language)
+            let aTitle = Self.normalizeAscii(!a.displayTitle.isEmpty ? a.displayTitle : a.title)
+            let aCodec = Self.normalizeAscii(a.codec)
+            let aIsDub = Self.isDubHint(aTitle)
+
+            var sc = 0
+            if !wantHint.isEmpty && aTitle == wantHint { sc += 100 }
+            if wantDub && aIsDub { sc += 70 }
+            if !wantDub && !wantHint.isEmpty && !aIsDub { sc += 15 }
+            if !wantLang.isEmpty && !aLang.isEmpty {
+                if aLang == wantLang || (wantLang.count >= 2 && aLang.hasPrefix(String(wantLang.prefix(2)))) {
+                    sc += 40
+                }
+            }
+            if !wantCodec.isEmpty && !aCodec.isEmpty && aCodec.contains(wantCodec) { sc += 25 }
+            if wantOrd >= 0 && idx == wantOrd { sc += 12 }
+
+            if sc > bestScore {
+                bestScore = sc
+                bestOrd = idx
+            }
+        }
+        return bestScore >= 25 ? bestOrd : nil
+    }
+
+    private func maybeAutoSelectAudio() {
+        guard !didUserPickAudioManually, !isServerRemuxActive, !resolvedAudioTracks.isEmpty else { return }
+        let prefs = trackPrefsMemory
+        let wantLang = Self.normalizeAscii(prefs.audioLang)
+        let wantHint = Self.normalizeAscii(prefs.audioTitleHint)
+        let wantCodec = Self.normalizeAscii(prefs.audioCodec)
+        let wantOrd = prefs.audioOrdinal
+        guard !wantLang.isEmpty || !wantHint.isEmpty || !wantCodec.isEmpty || wantOrd >= 0 else {
+            didUserPickAudioManually = true
+            return
+        }
+
+        let wantDub = Self.isDubHint(wantHint)
+        var best: ResolvedAudioOption?
+        var bestScore = 0
+
+        for opt in resolvedAudioTracks {
+            let aLang = Self.normalizeAscii(opt.langCode)
+            let aTitle = Self.normalizeAscii(opt.plexStream?.displayTitle.isEmpty == false ? (opt.plexStream?.displayTitle ?? "") : opt.label)
+            let aCodec = Self.normalizeAscii(opt.codec)
+            let aIsDub = Self.isDubHint(aTitle)
+
+            var sc = 0
+            if !wantHint.isEmpty && aTitle == wantHint { sc += 100 }
+            if wantDub && aIsDub { sc += 70 }
+            if !wantDub && !wantHint.isEmpty && !aIsDub { sc += 15 }
+            if !wantLang.isEmpty && !aLang.isEmpty {
+                if aLang == wantLang || (wantLang.count >= 2 && aLang.hasPrefix(String(wantLang.prefix(2)))) {
+                    sc += 40
+                }
+            }
+            if !wantCodec.isEmpty && !aCodec.isEmpty && aCodec.contains(wantCodec) { sc += 25 }
+            if wantOrd >= 0 && opt.ordinal == wantOrd { sc += 12 }
+
+            if sc > bestScore {
+                bestScore = sc
+                best = opt
+            }
+        }
+
+        didUserPickAudioManually = true
+        if let best, bestScore >= 25, let mpvId = best.mpvTrackId {
+            selectedAudioOrdinal = best.ordinal
+            if !best.isSelected {
+                controller?.setAudioTrack(id: mpvId)
+            }
+        }
+    }
+
+    private func maybeAutoSelectSubtitle() {
+        guard !didUserPickSubManually, !resolvedSubtitleTracks.isEmpty else { return }
+
+        // 1. Restore preserved selection across fallback/mode/remux reloads
+        if let wanted = pendingSubtitleKey {
+            if wanted == "off" {
+                pendingSubtitleKey = nil
+                didUserPickSubManually = true
+                selectedSubtitleKey = "off"
+                controller?.setSubtitleTrack(id: nil)
+                return
+            }
+            let wantedStreamId = wanted.contains(":") ? String(wanted.split(separator: ":").last ?? "") : ""
+            if let matched = resolvedSubtitleTracks.first(where: { $0.id == wanted })
+                ?? resolvedSubtitleTracks.first(where: { !wantedStreamId.isEmpty && $0.plexStream?.id == wantedStreamId }) {
+                pendingSubtitleKey = nil
+                didUserPickSubManually = true
+                selectedSubtitleKey = matched.id
+                if !matched.isSelected {
+                    controller?.setSubtitleTrack(id: matched.mpvTrackId)
+                }
+                return
+            }
+            // Wait if an external subtitle hasn't finished attaching yet
+            if wanted.hasPrefix("ext:") && resolvedSubtitleTracks.filter({ $0.isExternal }).count < sideloadedSubs.count {
+                return
+            }
+            pendingSubtitleKey = nil
+        }
+
+        // 2. Honor saved per-movie / per-series subtitle preference
+        let prefs = trackPrefsMemory
+        if prefs.subSet {
+            if prefs.subDisabled {
+                selectedSubtitleKey = "off"
+                controller?.setSubtitleTrack(id: nil)
+                return
+            }
+            let wantLang = Self.normalizeAscii(prefs.subLang)
+            let wantHint = Self.normalizeAscii(prefs.subTitleHint)
+            let wantForced = prefs.subForced
+            var bestSaved: ResolvedSubtitleOption?
+            var bestScore = 0
+            for cand in resolvedSubtitleTracks {
+                let cLang = Self.normalizeAscii(cand.langCode)
+                let cTitle = Self.normalizeAscii(cand.plexStream?.displayTitle.isEmpty == false ? (cand.plexStream?.displayTitle ?? "") : cand.label)
+                var sc = 0
+                if !wantHint.isEmpty && cTitle == wantHint { sc += 100 }
+                if !wantLang.isEmpty && !cLang.isEmpty {
+                    if cLang == wantLang || (wantLang.count >= 2 && cLang.hasPrefix(String(wantLang.prefix(2)))) {
+                        sc += 50
+                    }
+                }
+                if cand.isForced == wantForced { sc += 10 }
+                if sc > bestScore {
+                    bestScore = sc
+                    bestSaved = cand
+                }
+            }
+            if let bestSaved, bestScore >= 40 {
+                selectedSubtitleKey = bestSaved.id
+                if !bestSaved.isSelected {
+                    controller?.setSubtitleTrack(id: bestSaved.mpvTrackId)
+                }
+                return
+            }
+        }
+
+        // 3. Smart priority: non-forced Vietnamese > forced Vietnamese > non-forced English > forced English
+        func pickBest(_ candidates: [ResolvedSubtitleOption]) -> ResolvedSubtitleOption? {
+            guard !candidates.isEmpty else { return nil }
+            return candidates.first(where: { $0.isExternal })
+                ?? candidates.first(where: { $0.plexStream?.selected == true })
+                ?? candidates.first
+        }
+
+        let best = pickBest(resolvedSubtitleTracks.filter { $0.isVietnamese && !$0.isForced })
+            ?? pickBest(resolvedSubtitleTracks.filter { $0.isVietnamese && $0.isForced })
+            ?? pickBest(resolvedSubtitleTracks.filter { $0.isEnglish && !$0.isForced })
+            ?? pickBest(resolvedSubtitleTracks.filter { $0.isEnglish && $0.isForced })
+
+        let currentSel = resolvedSubtitleTracks.first(where: { $0.isSelected })
+        if let best {
+            selectedSubtitleKey = best.id
+            if currentSel?.id != best.id {
+                controller?.setSubtitleTrack(id: best.mpvTrackId)
+            }
+        } else if let currentSel, currentSel.isForced {
+            if let nonForced = pickBest(resolvedSubtitleTracks.filter { !$0.isForced }) {
+                selectedSubtitleKey = nonForced.id
+                controller?.setSubtitleTrack(id: nonForced.mpvTrackId)
+            }
+        }
+    }
+
+    // MARK: - User Track Selection + Persistence
+
+    func selectAudio(_ option: ResolvedAudioOption) {
+        didUserPickAudioManually = true
+        let changed = option.ordinal != selectedAudioOrdinal
+        selectedAudioOrdinal = option.ordinal
+
+        let stream = option.plexStream
+        let lang = stream.map { !$0.languageCode.isEmpty ? $0.languageCode : $0.language } ?? option.langCode
+        let titleHint = stream.map { !$0.displayTitle.isEmpty ? $0.displayTitle : $0.title } ?? option.label
+        let codec = stream?.codec ?? option.codec
+
+        trackPrefsMemory.audioLang = lang
+        trackPrefsMemory.audioTitleHint = titleHint
+        trackPrefsMemory.audioCodec = codec
+        trackPrefsMemory.audioOrdinal = option.ordinal
+
+        persistTrackPrefs([
+            "audio_stream_id": stream?.id ?? "",
+            "audio_lang": lang,
+            "audio_title_hint": titleHint,
+            "audio_codec": codec,
+            "audio_ordinal": option.ordinal
+        ])
+
+        if isServerRemuxActive {
+            if changed {
+                pendingSubtitleKey = selectedSubtitleKey
+                startStream(startSeconds: currentTimeSec)
+            }
+        } else if let mpvId = option.mpvTrackId {
+            controller?.setAudioTrack(id: mpvId)
+            rebuildResolvedTrackLists()
+        }
+    }
+
+    func selectSubtitleOff() {
+        didUserPickSubManually = true
+        pendingSubtitleKey = nil
+        selectedSubtitleKey = "off"
+        controller?.setSubtitleTrack(id: nil)
+
+        trackPrefsMemory.subSet = true
+        trackPrefsMemory.subDisabled = true
+        trackPrefsMemory.subLang = ""
+        trackPrefsMemory.subTitleHint = ""
+        trackPrefsMemory.subForced = false
+
+        persistTrackPrefs([
+            "sub_set": true,
+            "sub_disabled": true,
+            "sub_stream_id": "0",
+            "sub_lang": "",
+            "sub_title_hint": "",
+            "sub_forced": false
+        ])
+    }
+
+    func selectSubtitle(_ option: ResolvedSubtitleOption) {
+        didUserPickSubManually = true
+        pendingSubtitleKey = nil
+        selectedSubtitleKey = option.id
+        controller?.setSubtitleTrack(id: option.mpvTrackId)
+
+        let stream = option.plexStream
+        let lang = stream.map { !$0.languageCode.isEmpty ? $0.languageCode : ($0.languageTag ?? $0.language) } ?? option.langCode
+        let titleHint = stream.map { !$0.displayTitle.isEmpty ? $0.displayTitle : $0.title } ?? option.label
+
+        trackPrefsMemory.subSet = true
+        trackPrefsMemory.subDisabled = false
+        trackPrefsMemory.subLang = lang
+        trackPrefsMemory.subTitleHint = titleHint
+        trackPrefsMemory.subForced = option.isForced
+
+        persistTrackPrefs([
+            "sub_set": true,
+            "sub_disabled": false,
+            "sub_stream_id": stream?.id ?? "",
+            "sub_lang": lang,
+            "sub_title_hint": titleHint,
+            "sub_forced": option.isForced
+        ])
+    }
+
+    private func persistTrackPrefs(_ updates: [String: Any]) {
+        let scopeKey = (playbackInfo.trackScopeKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !scopeKey.isEmpty else { return }
+        trackPrefsMemory.scopeKey = scopeKey
+
+        var payload = updates
+        payload["scope_key"] = scopeKey
+        payload["server_id"] = playbackInfo.serverId
+        payload["part_id"] = currentVersion?.partId ?? ""
+
+        Task {
+            await APIClient.shared.saveTrackPrefs(payload)
+        }
+    }
+
+    // MARK: - Subtitle Style, Offset, Speed, Aspect, Display Mode, Seek Steps
+
+    func updateSubStyle(_ mutate: (inout SubtitleStylePrefs) -> Void) {
+        mutate(&subStyle)
+        subStyle.posPct = max(0.0, min(35.0, subStyle.posPct))
+        subStyle.scale = max(0.6, min(2.0, subStyle.scale))
+        subStyle.bgOpacity = max(0.0, min(0.85, subStyle.bgOpacity))
+
+        pushSubtitleStyleToMPV()
+        saveSubStyleToLocalAndServer()
+    }
+
+    func pushSubtitleStyleToMPV() {
+        controller?.applySubtitleStyle(subStyle, hudLiftPct: currentSubtitleHudLiftPct)
+    }
+
+    func adjustSubtitleOffset(deltaSec: Double) {
+        setSubtitleOffset(subOffsetSec + deltaSec)
+    }
+
+    func setSubtitleOffset(_ newSec: Double) {
+        let rounded = (max(-30.0, min(30.0, newSec)) * 10.0).rounded() / 10.0
+        subOffsetSec = rounded
+        saveSubtitleOffsetForCurrentMedia()
+
+        if isServerRemuxActive {
+            pendingSubtitleKey = selectedSubtitleKey
+            startStream(startSeconds: currentTimeSec)
+        } else {
+            controller?.setSubtitleDelay(rounded)
+        }
+    }
+
+    func setSpeed(_ speed: Double) {
+        currentSpeed = max(0.5, min(2.0, speed))
+        controller?.setSpeed(currentSpeed)
+    }
+
+    func setAspectMode(_ mode: VideoAspectMode) {
+        aspectMode = mode
+        controller?.setAspectMode(mode)
+    }
+
+    func setDisplayMode(_ mode: PlaybackDisplayMode) {
+        let oldWasRemux = isServerRemuxActive
+        displayMode = mode
+        useCompatRemuxFallback = false
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.udDisplayModeKey)
+
+        let newIsRemux = isServerRemuxActive
+        if oldWasRemux != newIsRemux {
+            pendingSubtitleKey = selectedSubtitleKey
+            showPlayerToast("Đã chuyển chế độ: \(mode.shortLabel)")
+            startStream(startSeconds: currentTimeSec)
+        } else {
+            controller?.applyDisplayCriteria(mode: mode, fps: sourceFPS, isHDR: isHDRContent)
+            showPlayerToast("Chế độ màn hình: \(mode.shortLabel)")
+        }
+    }
+
+    func setSeekIntervals(backSec: Int? = nil, fwdSec: Int? = nil) {
+        if let b = backSec { seekBackSec = max(3, min(180, b)) }
+        if let f = fwdSec { seekFwdSec = max(3, min(180, f)) }
+        UserDefaults.standard.set(seekBackSec, forKey: Self.udSeekBackKey)
+        UserDefaults.standard.set(seekFwdSec, forKey: Self.udSeekFwdKey)
+
+        let sb = seekBackSec
+        let sf = seekFwdSec
+        Task {
+            _ = try? await APIClient.shared.updateSettings([
+                "seek_backward_sec": sb,
+                "seek_forward_sec": sf
+            ])
+        }
+        showPlayerToast("Bước tua: Lùi -\(sb)s · Tới +\(sf)s")
+    }
+
+    func toggleStats() {
+        showStats.toggle()
+        if showStats, let controller {
+            stats = controller.queryStats()
+        }
+    }
+
+    // MARK: - Chapters, Markers, Versions, Alt Servers & Episodes
+
+    func jumpToChapter(_ chapter: ChapterInfo) {
+        let targetSec = Double(chapter.startMs) / 1000.0
+        closeControlMenu()
+        commitSeek(to: targetSec)
+    }
+
+    func skipActiveMarker() {
+        guard let marker = activeSkipMarker else { return }
+        let targetSec = Double(marker.endMs) / 1000.0
+        activeSkipMarker = nil
+        commitSeek(to: targetSec)
+    }
+
+    func switchVersion(to index: Int) {
+        guard index >= 0, index < playbackInfo.mediaVersions.count, index != activeVersionIndex else { return }
+        let savedPos = currentTimeSec
+        activeVersionIndex = index
+        useProxyFallback = false
+        useCompatRemuxFallback = false
+        selectedAudioOrdinal = 0
+        pendingSubtitleKey = nil
+        didPrewarmThumbs = false
+        scrubThumbImage = nil
+        displayedThumbBucket = -1
+        closeControlMenu()
+        startStream(startSeconds: savedPos)
+    }
+
+    func switchToAltServer(_ alt: AltServerSource) {
+        closeControlMenu()
+        switchToTarget(serverId: alt.serverId, ratingKey: alt.ratingKey, keepPosition: true)
+    }
+
+    func switchToEpisode(_ ep: EpisodeItem) {
+        closeControlMenu()
+        switchToTarget(serverId: ep.serverId, ratingKey: ep.ratingKey, keepPosition: false)
+    }
+
+    func playNextEpisodeNow() {
+        nextEpisodeTask?.cancel()
+        showNextEpisodeCountdown = false
+        guard let next = playbackInfo.nextEpisode else { return }
+        switchToTarget(serverId: next.serverId, ratingKey: next.ratingKey, keepPosition: false)
+    }
+
+    func cancelNextEpisodeCountdown() {
+        nextEpisodeTask?.cancel()
+        showNextEpisodeCountdown = false
+    }
+
+    private func maybeStartNextEpisodeCountdown() {
+        guard playbackInfo.nextEpisode != nil else { return }
+        nextEpisodeTask?.cancel()
+        nextEpisodeCountdownSec = 10
+        showNextEpisodeCountdown = true
+
+        nextEpisodeTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                if self.nextEpisodeCountdownSec <= 1 {
+                    self.playNextEpisodeNow()
+                    return
+                }
+                self.nextEpisodeCountdownSec -= 1
+            }
+        }
+    }
+
+    func switchToTarget(serverId: String, ratingKey: String, keepPosition: Bool) {
+        let savedPos = keepPosition ? currentTimeSec : 0.0
+        reportDualProgress(state: "stopped", timeOverrideSec: currentTimeSec, force: true)
+        cancelSeekTasks()
+        nextEpisodeTask?.cancel()
+        showNextEpisodeCountdown = false
+        isBuffering = true
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let newInfo = try await APIClient.shared.fetchPlayback(serverId: serverId, ratingKey: ratingKey)
+                guard !Task.isCancelled, !self.isStoppedOrExited else { return }
+
+                let previousMemory = self.trackPrefsMemory
+                self.playbackInfo = newInfo
+                self.activeVersionIndex = 0
+                self.useProxyFallback = false
+                self.useCompatRemuxFallback = false
+                self.selectedAudioOrdinal = 0
+                self.pendingSubtitleKey = nil
+                self.didPrewarmThumbs = false
+                self.scrubThumbImage = nil
+                self.displayedThumbBucket = -1
+                self.activeSkipMarker = nil
+
+                if let serverSaved = newInfo.savedTrackPrefs {
+                    self.trackPrefsMemory = EffectiveTrackPrefs(from: serverSaved)
+                } else if !previousMemory.scopeKey.isEmpty,
+                          previousMemory.scopeKey == (newInfo.trackScopeKey ?? "") {
+                    self.trackPrefsMemory = previousMemory
+                } else {
+                    self.trackPrefsMemory = EffectiveTrackPrefs()
+                }
+
+                self.loadSubtitleOffsetForCurrentMedia()
+                let resumeSec = keepPosition ? savedPos : max(0.0, Double(newInfo.viewOffsetMs) / 1000.0)
+                self.startStream(startSeconds: resumeSec)
+            } catch {
+                self.isBuffering = false
+                self.showPlayerToast("Không nạp được nguồn mới: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // MARK: - Stop & Exit
+
+    func stopAndExit() {
+        guard !isStoppedOrExited else { return }
+        isStoppedOrExited = true
+
+        tickerTask?.cancel()
+        bufferingDelayTask?.cancel()
+        topBannerHideTask?.cancel()
+        controlMenuHideTask?.cancel()
+        playPulseHideTask?.cancel()
+        nextEpisodeTask?.cancel()
+        toastHideTask?.cancel()
+        cancelSeekTasks()
+
+        reportDualProgress(state: "stopped", timeOverrideSec: currentTimeSec, force: true)
+        controller?.shutdown()
+        thumbCache.removeAllObjects()
+    }
+
+    // MARK: - 500ms Ticker (Markers, Stats, 10s Dual Progress Reporting)
+
+    private func startTicker() {
+        tickerTask?.cancel()
+        tickerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, !Task.isCancelled, !self.isStoppedOrExited else { return }
+                self.onTick()
+            }
+        }
+    }
+
+    private func onTick() {
+        let posSec = currentTimeSec
+        let posMs = Int64(posSec * 1000.0)
+
+        // Skip Intro / Skip Credits Marker detection
+        let matched = playbackInfo.markers.first { mk in
+            posMs >= mk.startMs && posMs <= (mk.endMs - 1_500)
+        }
+        if activeSkipMarker?.id != matched?.id {
+            activeSkipMarker = matched
+        }
+
+        // Poll Stats for Nerds every 500ms when visible
+        if showStats, let controller {
+            stats = controller.queryStats()
+        }
+
+        // Periodic 10s Dual Progress Reporting while actively playing
+        if isPlaying && Date().timeIntervalSince(lastProgressSyncDate) >= 10.0 {
+            reportDualProgress(state: "playing", force: false)
+        }
+    }
+
+    // MARK: - Dual Progress Reporting (PlexFlix Backend + Direct-to-Plex)
+
+    private func reportDualProgress(state: String, timeOverrideSec: Double? = nil, force: Bool) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastProgressSyncDate) < 9.0 { return }
+        lastProgressSyncDate = now
+
+        let posSec = max(0.0, timeOverrideSec ?? currentTimeSec)
+        let timeMs = Int64((posSec * 1000.0).rounded())
+        let durMs = Int64((max(1.0, durationSec) * 1000.0).rounded())
+        let sid = playbackInfo.serverId
+        let rk = playbackInfo.ratingKey
+        let syncInfo = playbackInfo.plexSync
+        let clockStr = PFFormat.clock(posSec)
+
+        Task { [weak self] in
+            if let syncInfo {
+                Task.detached(priority: .utility) {
+                    await APIClient.shared.syncDirectToPlex(
+                        sync: syncInfo,
+                        state: state,
+                        timeMs: timeMs,
+                        durationMs: durMs
+                    )
+                }
+            }
+            let res = try? await APIClient.shared.reportProgress(
+                serverId: sid,
+                ratingKey: rk,
+                state: state,
+                timeMs: timeMs,
+                durationMs: durMs
+            )
+            self?.lastSyncLabel = (res?.ok == true) ? "OK @ \(clockStr)" : "Đã gửi @ \(clockStr)"
+        }
+    }
+
+    // MARK: - Preferences Load / Save
+
+    private func loadPreferences() {
+        let ud = UserDefaults.standard
+
+        if let rawMode = ud.string(forKey: Self.udDisplayModeKey),
+           let parsed = PlaybackDisplayMode(rawValue: rawMode) {
+            displayMode = parsed
+        }
+
+        // Seed from server playerPrefs first, then apply local UserDefaults override if saved
+        var style = SubtitleStylePrefs.default
+        if let pp = playbackInfo.playerPrefs {
+            if let v = pp.subPosPct { style.posPct = max(0.0, min(35.0, v)) }
+            if let v = pp.subScale { style.scale = max(0.6, min(2.0, v)) }
+            if let v = pp.subColor, v.hasPrefix("#") { style.colorHex = v.uppercased() }
+            if let v = pp.subBgOpacity { style.bgOpacity = max(0.0, min(0.85, v)) }
+            if let v = pp.subEdgeStyle, ["outline", "shadow", "none"].contains(v) { style.edgeStyle = v }
+            if (3...180).contains(pp.seekBackwardSec) { seekBackSec = pp.seekBackwardSec }
+            if (3...180).contains(pp.seekForwardSec) { seekFwdSec = pp.seekForwardSec }
+        }
+
+        if let data = ud.data(forKey: Self.udSubStyleKey),
+           let savedStyle = try? JSONDecoder().decode(SubtitleStylePrefs.self, from: data) {
+            style = savedStyle
+        }
+        subStyle = style
+
+        let savedBack = ud.integer(forKey: Self.udSeekBackKey)
+        if (3...180).contains(savedBack) { seekBackSec = savedBack }
+        let savedFwd = ud.integer(forKey: Self.udSeekFwdKey)
+        if (3...180).contains(savedFwd) { seekFwdSec = savedFwd }
+    }
+
+    private func saveSubStyleToLocalAndServer() {
+        if let data = try? JSONEncoder().encode(subStyle) {
+            UserDefaults.standard.set(data, forKey: Self.udSubStyleKey)
+        }
+        let s = subStyle
+        Task {
+            _ = try? await APIClient.shared.updateSettings([
+                "sub_pos_pct": s.posPct,
+                "sub_scale": s.scale,
+                "sub_color": s.colorHex,
+                "sub_bg_opacity": s.bgOpacity,
+                "sub_edge_style": s.edgeStyle
+            ])
+        }
+    }
+
+    private func loadSubtitleOffsetForCurrentMedia() {
+        let rk = playbackInfo.ratingKey
+        guard !rk.isEmpty else {
+            subOffsetSec = 0.0
+            return
+        }
+        let val = UserDefaults.standard.double(forKey: "\(Self.udSubOffsetPrefix)\(rk)")
+        subOffsetSec = max(-30.0, min(30.0, val))
+    }
+
+    private func saveSubtitleOffsetForCurrentMedia() {
+        let rk = playbackInfo.ratingKey
+        guard !rk.isEmpty else { return }
+        UserDefaults.standard.set(subOffsetSec, forKey: "\(Self.udSubOffsetPrefix)\(rk)")
+    }
+
+    // MARK: - Helpers
+
+    func findChapterTitle(at sec: Double) -> String? {
+        let posMs = Int64(sec * 1000.0)
+        for ch in playbackInfo.chapters {
+            let trimmed = ch.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if posMs >= ch.startMs && (ch.endMs <= ch.startMs || posMs < ch.endMs) {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
+    func formattedOffset(_ sec: Double) -> String {
+        if abs(sec) < 0.05 { return "0.0s" }
+        return String(format: "%+.1fs", sec)
+    }
+
+    func showPlayerToast(_ message: String) {
+        toastHideTask?.cancel()
+        toastMessage = message
+        toastHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.toastMessage = nil
+        }
+    }
+
+    private static func normalizeAscii(_ raw: String) -> String {
+        let folded = raw
+            .replacingOccurrences(of: "đ", with: "d")
+            .replacingOccurrences(of: "Đ", with: "D")
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        return folded.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isDubHint(_ normalized: String) -> Bool {
+        normalized.contains("thuyet minh") || normalized.contains("long tieng") || normalized.contains("dub")
+    }
+
+    private static func isVietnamese(langCode: String, lang: String, title: String, displayTitle: String) -> Bool {
+        let code = normalizeAscii(langCode)
+        if code == "vi" || code == "vie" || code == "vn" || code.hasPrefix("vi-") || code.hasPrefix("vi_") {
+            return true
+        }
+        let combined = [lang, title, displayTitle].map(normalizeAscii).joined(separator: " ")
+        if combined.contains("viet") { return true }
+        let tokens = combined.split { !$0.isLetter && !$0.isNumber }
+        return tokens.contains { $0 == "vi" || $0 == "vie" || $0 == "vn" }
+    }
+
+    private static func isEnglish(langCode: String, lang: String, title: String, displayTitle: String) -> Bool {
+        let code = normalizeAscii(langCode)
+        if code == "en" || code == "eng" || code.hasPrefix("en-") || code.hasPrefix("en_") {
+            return true
+        }
+        let combined = [lang, title, displayTitle].map(normalizeAscii).joined(separator: " ")
+        if combined.contains("english") { return true }
+        let tokens = combined.split { !$0.isLetter && !$0.isNumber }
+        return tokens.contains { $0 == "en" || $0 == "eng" }
+    }
+
+    private static func hasForcedKeyword(_ title: String, _ displayTitle: String) -> Bool {
+        let combined = [title, displayTitle].map(normalizeAscii).joined(separator: " ")
+        let tokens = combined.split { !$0.isLetter && !$0.isNumber }
+        return tokens.contains { $0 == "forced" || $0 == "signs" || $0 == "songs" }
+    }
+}

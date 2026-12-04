@@ -1,0 +1,123 @@
+name: Build PlexFlix Apple TV (tvOS IPA)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Xuất bản bản Release (để atvloadly tự cập nhật)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-tvos:
+    runs-on: macos-26
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode & tvOS SDK
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i appletvos || true
+
+      - name: Install XcodeGen
+        run: |
+          which xcodegen || brew install xcodegen
+
+      - name: Inject optional private server candidates (from Repo Secret)
+        env:
+          PLEXFLIX_SERVERS_JSON: ${{ secrets.PLEXFLIX_SERVERS_JSON }}
+        run: |
+          if [ -n "$PLEXFLIX_SERVERS_JSON" ]; then
+            python3 - <<'PY'
+          import json, os, plistlib
+          from pathlib import Path
+          plist_path = Path("PlexFlixTV/Info.plist")
+          data = plistlib.loads(plist_path.read_bytes())
+          servers = json.loads(os.environ["PLEXFLIX_SERVERS_JSON"])
+          if isinstance(servers, list) and servers:
+              data["PlexFlixDefaultServers"] = [str(s) for s in servers]
+              plist_path.write_bytes(plistlib.dumps(data))
+              print(f"Injected {len(servers)} custom server URLs into Info.plist")
+          PY
+          fi
+
+      - name: Generate Xcode project with XcodeGen
+        run: xcodegen generate
+
+      - name: Cache Swift Package Manager checkouts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            build/SourcePackages
+          key: spm-tvos-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            spm-tvos-
+
+      - name: Resolve SPM dependencies (MPVKit)
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project PlexFlixTV.xcodeproj \
+            -scheme PlexFlixTV \
+            -clonedSourcePackagesDirPath build/SourcePackages
+
+      - name: Build unsigned tvOS app (Release, arm64)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project PlexFlixTV.xcodeproj \
+            -scheme PlexFlixTV \
+            -configuration Release \
+            -sdk appletvos \
+            -destination 'generic/platform=tvOS' \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            | tee build/xcodebuild.log
+
+      - name: Package unsigned PlexFlix-AppleTV.ipa
+        run: |
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-appletvos -maxdepth 1 -name "*.app" | head -n 1)
+          echo "Found app bundle: $APP_PATH"
+          test -d "$APP_PATH"
+          rm -rf build/ipa Payload
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          cd build/ipa
+          zip -qry ../../PlexFlix-AppleTV.ipa Payload
+          cd ../..
+          ls -lh PlexFlix-AppleTV.ipa
+
+      - name: Upload PlexFlix-AppleTV.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlexFlix-AppleTV-ipa
+          path: PlexFlix-AppleTV.ipa
+          retention-days: 30
+
+      - name: Publish GitHub Release (for 1-click / auto-update in atvloadly)
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: "PlexFlix Apple TV (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest Build' }})"
+          body: |
+            Bản build native **PlexFlix cho Apple TV 4K (tvOS)** sử dụng **SwiftUI + MPVKit (Metal/MoltenVK + VideoToolbox + libass + libdovi)** kết nối trực tiếp máy chủ PlexFlix LAN/Tailscale.
+
+            Cài đặt qua `atvloadly`: tải file `PlexFlix-AppleTV.ipa` hoặc dán trực tiếp link repo GitHub này vào mục **Sources / GitHub Releases** của `atvloadly` để tự động cập nhật & gia hạn mỗi 7 ngày.
+          files: PlexFlix-AppleTV.ipa
+          make_latest: true
+          overwrite_files: true
