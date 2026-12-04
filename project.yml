@@ -48,5 +48,3 @@ targets:
           - "@executable_path/Frameworks"
     scheme:
       testTargets: []
-      configVariants:
-        - Release
