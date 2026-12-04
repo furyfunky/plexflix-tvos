@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import TVServices
 
 struct PFToast: Identifiable, Equatable {
     let id = UUID()
@@ -51,6 +52,7 @@ final class AppState: ObservableObject {
     private var pollingTask: Task<Void, Never>? = nil
     private var toastTask: Task<Void, Never>? = nil
     private var lastPlayerClosedAt: Date = .distantPast
+    private var pendingDeepLink: URL? = nil
     private let snapshotKey = "plexflix_tvos_home_snapshot_v3"
 
     var hasActiveJobs: Bool {
@@ -84,6 +86,7 @@ final class AppState: ObservableObject {
             showServerSetup = false
             await refreshAllInitial()
             startBackgroundPolling()
+            consumePendingDeepLinkIfNeeded()
         } else {
             discoveringServer = false
             serverReady = false
@@ -273,9 +276,108 @@ final class AppState: ObservableObject {
             requestContentFocus()
         }
         invalidateFeeds()
+        TVTopShelfContentProvider.topShelfContentDidChange()
         Task {
             await loadCurrentFeed(force: true)
             await refreshStatus()
+        }
+    }
+
+    // MARK: - Top Shelf Deep-Link Routing (`plexflix://play?...` & `plexflix://detail?...`)
+
+    func handleDeepLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "plexflix" else { return }
+        if !serverReady {
+            pendingDeepLink = url
+            return
+        }
+        executeDeepLink(url)
+    }
+
+    private func consumePendingDeepLinkIfNeeded() {
+        guard let url = pendingDeepLink else { return }
+        pendingDeepLink = nil
+        executeDeepLink(url)
+    }
+
+    private func executeDeepLink(_ url: URL) {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+        var params: [String: String] = [:]
+        for item in comps.queryItems ?? [] {
+            if let v = item.value, !v.isEmpty {
+                params[item.name] = v
+            }
+        }
+        let host = (comps.host ?? "").lowercased()
+
+        if host == "play",
+           let sid = params["server_id"], !sid.isEmpty,
+           let rk = params["rating_key"], !rk.isEmpty {
+            selectedPerson = nil
+            selectedDetailItem = nil
+            lastPlayerClosedAt = .distantPast
+            Task {
+                await startPlayback(serverId: sid, ratingKey: rk, startFromZero: false)
+            }
+            return
+        }
+
+        if host == "detail" {
+            let itemId = params["id"] ?? ""
+            let sid = params["server_id"]
+            let rk = params["rating_key"]
+
+            // Try matching an already-loaded card from the feed first for full artwork & metadata
+            if let rows = feed?.rows {
+                for row in rows {
+                    if let hit = row.items.first(where: { card in
+                        (!itemId.isEmpty && card.id == itemId)
+                            || (sid != nil && rk != nil && card.serverId == sid && card.ratingKey == rk)
+                            || (sid != nil && rk != nil && card.availability.primary?.serverId == sid && card.availability.primary?.ratingKey == rk)
+                    }) {
+                        selectedPerson = nil
+                        selectedDetailItem = hit
+                        return
+                    }
+                }
+            }
+
+            // Otherwise build a clean JSON-decoded seed item so DetailView hydrates full metadata via /api/detail
+            var dict: [String: Any] = [
+                "id": itemId.isEmpty ? "deeplink:\(sid ?? "x"):\(rk ?? UUID().uuidString)" : itemId,
+                "media_type": params["media_type"] ?? "movie",
+                "title": params["title"] ?? "PlexFlix",
+                "year": Int(params["year"] ?? "0") ?? 0,
+                "poster": params["poster"] ?? "",
+                "backdrop": params["backdrop"] ?? ""
+            ]
+            if let sid { dict["server_id"] = sid }
+            if let rk { dict["rating_key"] = rk }
+            if let srk = params["show_rating_key"] { dict["show_rating_key"] = srk }
+            if let tmdb = params["tmdb_id"] { dict["tmdb_id"] = tmdb }
+            if let s = Int(params["season_num"] ?? ""), s > 0 { dict["season_num"] = s }
+            if let e = Int(params["episode_num"] ?? ""), e > 0 { dict["episode_num"] = e }
+
+            if let sid, let rk {
+                let src: [String: Any] = [
+                    "server_id": sid,
+                    "server_name": "Plex",
+                    "rating_key": rk,
+                    "show_rating_key": params["show_rating_key"] ?? ""
+                ]
+                dict["availability"] = [
+                    "available": true,
+                    "server_count": 1,
+                    "primary": src,
+                    "sources": [src]
+                ]
+            }
+
+            if let jsonData = try? JSONSerialization.data(withJSONObject: dict),
+               let seed = try? JSONDecoder().decode(MediaCardItem.self, from: jsonData) {
+                selectedPerson = nil
+                selectedDetailItem = seed
+            }
         }
     }
 
@@ -333,6 +435,7 @@ final class AppState: ObservableObject {
                 await loadCurrentFeed(force: true)
             }
             showToast("Đã loại “\(item.title)” khỏi Tiếp tục xem")
+            TVTopShelfContentProvider.topShelfContentDidChange()
         } catch {
             showToast("Không loại được khỏi Tiếp tục xem")
         }

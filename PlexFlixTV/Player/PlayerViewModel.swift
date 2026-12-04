@@ -124,7 +124,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     @Published var playbackInfo: PlaybackInfo
     @Published var activeVersionIndex: Int = 0
     @Published var displayMode: PlaybackDisplayMode = .lock60Hz
-    @Published var videoQualityProfile: VideoQualityProfile = .cinema4K
+    @Published var videoQualityProfile: VideoQualityProfile = .infuseSmooth
     @Published var useProxyFallback: Bool = false
     @Published var useCompatRemuxFallback: Bool = false
     @Published var remuxStartOffsetSec: Double = 0.0
@@ -147,6 +147,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     @Published var quickSeekBadgeText: String? = nil
     @Published var isPausedScrubbing: Bool = false
     @Published var scrubTargetSec: Double = 0.0
+    @Published var scrubDeltaText: String? = nil
     @Published var scrubThumbImage: UIImage? = nil
     @Published var scrubThumbLoading: Bool = false
     @Published var scrubChapterTitle: String? = nil
@@ -197,12 +198,14 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     }
 
     var is4KContent: Bool {
-        if stats.height >= 2000 { return true }
+        if detectedVideoWidth >= 2560 || detectedVideoHeight >= 1600 { return true }
+        if stats.width >= 2560 || stats.height >= 1600 { return true }
         guard let v = currentVersion else { return false }
         if v.is4k { return true }
         let res = v.resolution.lowercased()
         if res.contains("4k") || res.contains("2160") { return true }
-        return (v.videoStreams.first?.height ?? 0) >= 2000
+        if let vs = v.videoStreams.first, vs.width >= 2560 || vs.height >= 1600 { return true }
+        return false
     }
 
     var hdrBadgeLabel: String? {
@@ -216,6 +219,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     }
 
     var sourceFPS: Double {
+        if detectedVideoFPS >= 15.0 { return detectedVideoFPS }
         if stats.fps >= 15.0 { return stats.fps }
         let meta = currentVersion?.videoStreams.first?.frameRate ?? 23.976
         return meta >= 15.0 ? meta : 23.976
@@ -281,12 +285,23 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     private var quickSeekLastDate: Date = .distantPast
     private var quickSeekLastDir: Int = 0
 
-    // Paused Scrub burst state
+    // Paused Scrub & Continuous Touchpad state
     private var scrubRepeatCount: Int = 0
     private var scrubLastDate: Date = .distantPast
     private var scrubLastDir: Int = 0
+    private var scrubPanAnchorSec: Double = 0.0
+    private var isTouchpadPanActive: Bool = false
     private var lastCommittedSeekSec: Double? = nil
     private var lastCommittedSeekDate: Date = .distantPast
+
+    // Live detected video geometry/fps (from mpv FILE_LOADED / VIDEO_RECONFIG)
+    private var detectedVideoWidth: Int = 0
+    private var detectedVideoHeight: Int = 0
+    private var detectedVideoFPS: Double = 0.0
+
+    // Skip marker anti-flicker & double-OK cooldown
+    private var dismissedMarkerIds: Set<String> = []
+    private var lastSkipMarkerDate: Date = .distantPast
 
     // Progress Sync throttling
     private var lastProgressSyncDate: Date = .distantPast
@@ -300,9 +315,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     }()
     private let thumbSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 6
-        cfg.timeoutIntervalForResource = 8
-        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.timeoutIntervalForRequest = 3.5
+        cfg.timeoutIntervalForResource = 4.5
+        cfg.httpMaximumConnectionsPerHost = 4
         return URLSession(configuration: cfg)
     }()
     private var activeThumbPrefix: String = ""
@@ -374,10 +389,21 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     }
 
     func mpvDidUpdateTime(_ seconds: Double) {
-        let absolute = isServerRemuxActive ? (remuxStartOffsetSec + seconds) : seconds
-        currentTimeSec = max(0.0, absolute)
-        if let committed = lastCommittedSeekSec, abs(currentTimeSec - committed) < 2.0 {
-            lastCommittedSeekSec = nil
+        let absolute = max(0.0, isServerRemuxActive ? (remuxStartOffsetSec + seconds) : seconds)
+        if let committed = lastCommittedSeekSec {
+            let elapsed = Date().timeIntervalSince(lastCommittedSeekDate)
+            if abs(absolute - committed) <= 3.0 {
+                lastCommittedSeekSec = nil
+                currentTimeSec = absolute
+            } else if elapsed < 1.5 {
+                // Ignore stale pre-seek time-pos callbacks while mpv seeks to the target frame
+                return
+            } else {
+                lastCommittedSeekSec = nil
+                currentTimeSec = absolute
+            }
+        } else {
+            currentTimeSec = absolute
         }
     }
 
@@ -444,12 +470,12 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         isBuffering = false
         errorMessage = nil
 
-        // Apply cinema subtitle style, delay, speed, aspect ratio, quality profile, and display criteria
+        // Apply cinema subtitle style, delay, speed, aspect ratio, quality profile (4K Fast Path aware), and display criteria
         pushSubtitleStyleToMPV()
         controller?.setSubtitleDelay(isServerRemuxActive ? 0.0 : subOffsetSec)
         controller?.setSpeed(currentSpeed)
         controller?.setAspectMode(aspectMode)
-        controller?.applyVideoQualityProfile(videoQualityProfile)
+        controller?.applyVideoQualityProfile(videoQualityProfile, is4K: is4KContent)
         controller?.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
 
         // Sideload external text subtitles (and all text subs in server-remux/smooth60 mode)
@@ -462,6 +488,21 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         if !didPrewarmThumbs {
             didPrewarmThumbs = true
             prewarmScrubThumbs()
+        }
+    }
+
+    func mpvDidReconfigVideo(width: Int, height: Int, fps: Double) {
+        let prev4K = is4KContent
+        let prevFps = sourceFPS
+        if width > 0 { detectedVideoWidth = width }
+        if height > 0 { detectedVideoHeight = height }
+        if fps >= 15.0 { detectedVideoFPS = fps }
+
+        if is4KContent != prev4K || detectedVideoWidth >= 2560 || detectedVideoHeight >= 1600 {
+            controller?.applyVideoQualityProfile(videoQualityProfile, is4K: is4KContent)
+        }
+        if abs(sourceFPS - prevFps) > 0.25 {
+            controller?.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
         }
     }
 
@@ -535,6 +576,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         didUserPickSubManually = false
         sideloadedSubs = []
         mpvTracks = []
+        detectedVideoWidth = 0
+        detectedVideoHeight = 0
+        detectedVideoFPS = 0.0
+        dismissedMarkerIds = []
         bufferingDelayTask?.cancel()
         isBuffering = false
         wasUserPaused = false
@@ -597,7 +642,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         hideOverlaysForCleanStart()
         flashTopBanner(durationSec: 2.5)
 
-        controller.applyVideoQualityProfile(videoQualityProfile)
+        controller.applyVideoQualityProfile(videoQualityProfile, is4K: is4KContent)
         controller.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
         controller.applySubtitleStyle(subStyle, hudLiftPct: currentSubtitleHudLiftPct)
         controller.setSpeed(currentSpeed)
@@ -700,6 +745,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     }
 
     func togglePlayPause() {
+        // Prevent accidental pause when user double-taps OK right after Skip Intro
+        if Date().timeIntervalSince(lastSkipMarkerDate) < 0.42 {
+            return
+        }
         if isPausedScrubbing {
             commitPausedScrub(andResume: true)
             return
@@ -792,6 +841,88 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         commitSeek(to: target)
     }
 
+    // MARK: - Continuous Analog Siri Remote Touchpad Scrub (Paused Mode — Apple TV+ / Infuse Feel)
+
+    func beginTouchpadScrub() {
+        guard !isPlaying else { return }
+        scrubCommitTask?.cancel()
+        isTouchpadPanActive = true
+
+        let dur = max(1.0, durationSec)
+        let enteredFresh = !isPausedScrubbing
+        if enteredFresh {
+            let basePos: Double
+            if let committed = lastCommittedSeekSec, Date().timeIntervalSince(lastCommittedSeekDate) < 1.2 {
+                basePos = committed
+            } else {
+                basePos = currentTimeSec
+            }
+            scrubTargetSec = min(dur, max(0.0, basePos))
+            isPausedScrubbing = true
+            showScrubStrip = true
+            pushSubtitleStyleToMPV()
+        }
+        scrubPanAnchorSec = scrubTargetSec
+        updateScrubDeltaText()
+        scrubChapterTitle = findChapterTitle(at: scrubTargetSec)
+        requestScrubThumbnail(for: scrubTargetSec)
+    }
+
+    func updateTouchpadScrub(translationX: CGFloat, velocityX: CGFloat) {
+        guard !isPlaying else { return }
+        if !isTouchpadPanActive {
+            beginTouchpadScrub()
+        }
+        scrubCommitTask?.cancel()
+
+        let dur = max(1.0, durationSec)
+        // Siri Remote touchpad virtual travel is ~900pt end-to-end.
+        // Smooth velocity-adaptive sensitivity: gentle slide = precise ~45s sweep, brisk slide = scales cleanly up to ~10% of duration.
+        let absVel = Double(abs(velocityX))
+        let baseSweepSec = min(max(dur * 0.045, 45.0), 300.0)
+        let velBoost = 1.0 + min(2.4, absVel / 1800.0)
+        let secPerPoint = (baseSweepSec * velBoost) / 900.0
+        let deltaSec = Double(translationX) * secPerPoint
+
+        scrubTargetSec = min(dur, max(0.0, scrubPanAnchorSec + deltaSec))
+        updateScrubDeltaText()
+        scrubChapterTitle = findChapterTitle(at: scrubTargetSec)
+        requestScrubThumbnail(for: scrubTargetSec)
+    }
+
+    func endTouchpadScrub(velocityX: CGFloat) {
+        guard isTouchpadPanActive else { return }
+        isTouchpadPanActive = false
+
+        let dur = max(1.0, durationSec)
+        // Subtle inertia carry-through on fast flick so scrubbing feels native & fluid
+        if abs(velocityX) > 700 {
+            let inertiaSec = max(-90.0, min(90.0, Double(velocityX) * 0.018))
+            scrubTargetSec = min(dur, max(0.0, scrubTargetSec + inertiaSec))
+            updateScrubDeltaText()
+            scrubChapterTitle = findChapterTitle(at: scrubTargetSec)
+            requestScrubThumbnail(for: scrubTargetSec)
+        }
+
+        // Schedule ONE single clean seek after thumb lifts (cancelled immediately if user touches again or clicks OK!)
+        scrubCommitTask?.cancel()
+        scrubCommitTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 420_000_000)
+            guard let self, !Task.isCancelled, !self.isTouchpadPanActive else { return }
+            self.commitPausedScrub(andResume: false)
+        }
+    }
+
+    private func updateScrubDeltaText() {
+        let delta = Int((scrubTargetSec - currentTimeSec).rounded())
+        if abs(delta) < 2 {
+            scrubDeltaText = nil
+        } else {
+            let sign = delta > 0 ? "+" : "-"
+            scrubDeltaText = "\(sign)\(PFFormat.clock(Double(abs(delta))))"
+        }
+    }
+
     private func stepPausedScrub(direction: Int) {
         let now = Date()
         let dur = max(1.0, durationSec)
@@ -805,41 +936,44 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
 
         let stepSec: Double
         switch scrubRepeatCount {
-        case 1...2: stepSec = 5.0
-        case 3...5: stepSec = 15.0
+        case 1...2: stepSec = 10.0
+        case 3...5: stepSec = 20.0
         case 6...10: stepSec = 30.0
         case 11...16: stepSec = 60.0
         default: stepSec = 120.0
         }
 
-        if !isPausedScrubbing {
+        let enteredFresh = !isPausedScrubbing
+        if enteredFresh {
             let basePos: Double
-            if let committed = lastCommittedSeekSec, now.timeIntervalSince(lastCommittedSeekDate) < 1.0 {
+            if let committed = lastCommittedSeekSec, now.timeIntervalSince(lastCommittedSeekDate) < 1.2 {
                 basePos = committed
             } else {
                 basePos = currentTimeSec
             }
             scrubTargetSec = min(dur, max(0.0, basePos))
             isPausedScrubbing = true
+            showScrubStrip = true
+            pushSubtitleStyleToMPV()
         }
 
         scrubTargetSec = min(dur, max(0.0, scrubTargetSec + Double(direction) * stepSec))
+        updateScrubDeltaText()
         scrubChapterTitle = findChapterTitle(at: scrubTargetSec)
-        showScrubStrip = true
-        pushSubtitleStyleToMPV()
 
         requestScrubThumbnail(for: scrubTargetSec)
 
-        // Single debounced seek 500ms after last tap (or immediate commit + resume on Select!)
+        // Single debounced seek 600ms after last tap (or immediate commit + resume on Select!)
         scrubCommitTask?.cancel()
         scrubCommitTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            guard let self, !Task.isCancelled else { return }
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard let self, !Task.isCancelled, !self.isTouchpadPanActive else { return }
             self.commitPausedScrub(andResume: false)
         }
     }
 
     func commitPausedScrub(andResume: Bool) {
+        isTouchpadPanActive = false
         guard isPausedScrubbing else {
             if andResume { controller?.play() }
             return
@@ -847,16 +981,17 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         scrubCommitTask?.cancel()
         let target = min(durationSec, max(0.0, scrubTargetSec))
         isPausedScrubbing = false
+        scrubDeltaText = nil
         scrubRepeatCount = 0
         scrubLastDir = 0
-        commitSeek(to: target)
+        commitSeek(to: target, exact: false)
 
         if andResume {
             controller?.play()
         }
     }
 
-    func commitSeek(to targetSec: Double) {
+    func commitSeek(to targetSec: Double, exact: Bool = false) {
         let clamped = min(max(0.0, targetSec), max(1.0, durationSec))
         lastCommittedSeekSec = clamped
         lastCommittedSeekDate = Date()
@@ -865,6 +1000,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         if isServerRemuxActive {
             pendingSubtitleKey = selectedSubtitleKey
             startStream(startSeconds: clamped)
+        } else if exact {
+            controller?.seekExact(to: clamped)
         } else {
             controller?.seek(to: clamped)
         }
@@ -881,6 +1018,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         quickSeekAccumSec = 0
         quickSeekLastDir = 0
         isPausedScrubbing = false
+        isTouchpadPanActive = false
+        scrubDeltaText = nil
         scrubRepeatCount = 0
         scrubLastDir = 0
     }
@@ -1686,7 +1825,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     func setVideoQualityProfile(_ profile: VideoQualityProfile) {
         videoQualityProfile = profile
         UserDefaults.standard.set(profile.rawValue, forKey: PFPrefsKey.videoQuality)
-        controller?.applyVideoQualityProfile(profile)
+        controller?.applyVideoQualityProfile(profile, is4K: is4KContent)
         showPlayerToast("Chất lượng hình: \(profile.shortLabel)")
     }
 
@@ -1741,9 +1880,14 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
 
     func skipActiveMarker() {
         guard let marker = activeSkipMarker else { return }
-        let targetSec = Double(marker.endMs) / 1000.0
+        dismissedMarkerIds.insert(marker.id)
+        lastSkipMarkerDate = Date()
         activeSkipMarker = nil
-        commitSeek(to: targetSec)
+        // Land cleanly right past marker end using frame-accurate seek (never snaps 4s early back inside intro!)
+        let targetSec = min(max(0.0, Double(marker.endMs) / 1000.0 + 0.15), max(1.0, durationSec - 1.0))
+        commitSeek(to: targetSec, exact: true)
+        let label = marker.type.lowercased() == "intro" ? "Intro" : "Credits"
+        showPlayerToast("Đã bỏ qua \(label) → \(PFFormat.clock(targetSec))")
     }
 
     func switchVersion(to index: Int) {
@@ -1886,9 +2030,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         let posSec = currentTimeSec
         let posMs = Int64(posSec * 1000.0)
 
-        // Skip Intro / Skip Credits Marker detection (+ optional auto-skip intro)
+        // Skip Intro / Skip Credits Marker detection (+ optional auto-skip intro, ignoring already-skipped markers)
         let matched = playbackInfo.markers.first { mk in
-            posMs >= mk.startMs && posMs <= (mk.endMs - 1_500)
+            !dismissedMarkerIds.contains(mk.id) && posMs >= mk.startMs && posMs <= (mk.endMs - 1_500)
         }
         if activeSkipMarker?.id != matched?.id {
             activeSkipMarker = matched

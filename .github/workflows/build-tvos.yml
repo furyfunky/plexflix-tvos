@@ -41,13 +41,15 @@ jobs:
             python3 - <<'PY'
           import json, os, plistlib
           from pathlib import Path
-          plist_path = Path("PlexFlixTV/Info.plist")
-          data = plistlib.loads(plist_path.read_bytes())
           servers = json.loads(os.environ["PLEXFLIX_SERVERS_JSON"])
           if isinstance(servers, list) and servers:
-              data["PlexFlixDefaultServers"] = [str(s) for s in servers]
-              plist_path.write_bytes(plistlib.dumps(data))
-              print(f"Injected {len(servers)} custom server URLs into Info.plist")
+              for rel in ("PlexFlixTV/Info.plist", "PlexFlixTopShelf/Info.plist"):
+                  plist_path = Path(rel)
+                  if plist_path.exists():
+                      data = plistlib.loads(plist_path.read_bytes())
+                      data["PlexFlixDefaultServers"] = [str(s) for s in servers]
+                      plist_path.write_bytes(plistlib.dumps(data))
+                      print(f"Injected {len(servers)} custom server URLs into {rel}")
           PY
           fi
 
@@ -93,6 +95,8 @@ jobs:
           APP_PATH=$(find build/DerivedData/Build/Products/Release-appletvos -maxdepth 1 -name "*.app" | head -n 1)
           echo "Found app bundle: $APP_PATH"
           test -d "$APP_PATH"
+          ls -la "$APP_PATH/PlugIns" || true
+          test -d "$APP_PATH/PlugIns/PlexFlixTopShelf.appex"
           rm -rf build/ipa Payload
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/

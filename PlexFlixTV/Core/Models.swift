@@ -1947,7 +1947,7 @@ struct RemoveContinueResponse: Codable {
 
 enum PFPrefsKey {
     static let displayMode = "plexflix_tvos_display_mode_v1"
-    static let videoQuality = "plexflix_tvos_video_quality_v1"
+    static let videoQuality = "plexflix_tvos_video_quality_v2"
     static let seekBackSec = "plexflix_tvos_seek_back_sec_v1"
     static let seekFwdSec = "plexflix_tvos_seek_fwd_sec_v1"
     static let subStyle = "plexflix_tvos_sub_style_v1"
@@ -1960,6 +1960,7 @@ enum PFPrefsKey {
 // MARK: - Player Preferences & Modes
 
 enum VideoQualityProfile: String, CaseIterable, Identifiable {
+    case infuseSmooth = "infuse_smooth"
     case cinema4K = "cinema_4k"
     case standard = "standard"
 
@@ -1967,15 +1968,17 @@ enum VideoQualityProfile: String, CaseIterable, Identifiable {
 
     var shortLabel: String {
         switch self {
-        case .cinema4K: return "✨ Rạp phim 4K"
+        case .infuseSmooth: return "⚡ Chuẩn Infuse"
+        case .cinema4K: return "✨ Rạp phim"
         case .standard: return "Tiêu chuẩn"
         }
     }
 
     var title: String {
         switch self {
-        case .cinema4K: return "Rạp phim 4K — Upscale siêu nét (ewa_lanczossharp) + Khử bệt + HDR động"
-        case .standard: return "Tiêu chuẩn — Nhẹ GPU, ưu tiên mát máy cho 4K 60fps nặng"
+        case .infuseSmooth: return "Chuẩn Infuse — Luồng 4K siêu mượt 0 rớt khung (như Infuse) + Upscale nét cho 1080p"
+        case .cinema4K: return "Rạp phim — Upscale ewa_lanczossharp + Khử bệt cho 1080p (tự tối ưu nhẹ trên 4K)"
+        case .standard: return "Tiêu chuẩn — Nhẹ GPU tối đa, mát máy cho mọi nguồn phim"
         }
     }
 }
@@ -1997,9 +2000,9 @@ enum PlaybackDisplayMode: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .lock60Hz: return "60Hz Mượt — Direct Play 4K HDR + Nội suy GPU chống giật (không chớp HDMI)"
-        case .autoMatch: return "Auto Hz Điện Ảnh — Tự khớp 24/50/60Hz & HDR Apple TV"
-        case .smooth60fps: return "⚡ 60fps Nội Suy Mượt — Nội suy 60fps qua máy chủ VAAPI"
+        case .lock60Hz: return "60Hz Mượt — Direct Play 4K HDR + Nhịp khung 60Hz chuẩn xác (không chớp HDMI)"
+        case .autoMatch: return "Auto Hz (Chuẩn Infuse) — Tự đổi 24Hz / 50Hz (25fps) / 60Hz & HDR10 theo TV"
+        case .smooth60fps: return "⚡ 60fps Nội Suy — Nội suy 60fps qua máy chủ VAAPI"
         }
     }
 }

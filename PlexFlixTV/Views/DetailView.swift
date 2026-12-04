@@ -767,10 +767,10 @@ struct DetailView: View {
         }
     }
 
-    // MARK: - Seasons & Episodes Section
+    // MARK: - Seasons & Episodes Section (Horizontal Cinema Shelf for effortless downward scrolling)
 
     private var seasonsAndEpisodesSection: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 12) {
                 Text("Danh sách tập")
                     .font(.system(size: 32, weight: .bold))
@@ -781,6 +781,12 @@ struct DetailView: View {
                         .font(.system(size: 24, weight: .semibold))
                         .foregroundColor(PFTheme.textMuted)
                 }
+
+                Spacer()
+
+                Text("Giữ OK trên tập để Tải NAS / Thuyết minh")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundColor(PFTheme.textDim)
             }
 
             if loadingSeasons {
@@ -795,9 +801,35 @@ struct DetailView: View {
                 seasonTabsAndBulkBar
 
                 if let activeSeason = currentSeason, let src = selectedSource {
-                    LazyVStack(spacing: 16) {
-                        ForEach(activeSeason.episodes) { ep in
-                            episodeRowView(episode: ep, source: src)
+                    let focusEpId = preferredScrollEpisodeId(in: activeSeason)
+                    ScrollViewReader { epProxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 26) {
+                                ForEach(activeSeason.episodes) { ep in
+                                    episodeCardView(episode: ep, source: src)
+                                        .id(ep.id)
+                                }
+                            }
+                            .padding(.vertical, 14)
+                            .padding(.horizontal, 6)
+                        }
+                        .scrollClipDisabled()
+                        .focusSection()
+                        .onAppear {
+                            if let targetId = focusEpId {
+                                DispatchQueue.main.async {
+                                    epProxy.scrollTo(targetId, anchor: .leading)
+                                }
+                            }
+                        }
+                        .onChange(of: selectedSeasonIdx) { _, _ in
+                            if let season = currentSeason, let targetId = preferredScrollEpisodeId(in: season) {
+                                DispatchQueue.main.async {
+                                    withAnimation(.easeOut(duration: 0.2)) {
+                                        epProxy.scrollTo(targetId, anchor: .leading)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -808,6 +840,21 @@ struct DetailView: View {
                     .padding(.vertical, 10)
             }
         }
+    }
+
+    private func preferredScrollEpisodeId(in season: SeasonItem) -> String? {
+        if let inProgress = season.episodes.first(where: { $0.viewOffsetMs > 15_000 && !$0.watched }) {
+            return inProgress.id
+        }
+        if let epNum = initialItem.episodeNum,
+           initialItem.seasonNum == season.seasonNum,
+           let seeded = season.episodes.first(where: { $0.episodeNum == epNum }) {
+            return seeded.id
+        }
+        if let firstUnwatched = season.episodes.first(where: { !$0.watched }) {
+            return firstUnwatched.id
+        }
+        return season.episodes.first?.id
     }
 
     private var seasonTabsAndBulkBar: some View {
@@ -834,6 +881,7 @@ struct DetailView: View {
                 .padding(.vertical, 10)
                 .padding(.horizontal, 4)
             }
+            .scrollClipDisabled()
 
             if let season = currentSeason, let src = selectedSource {
                 HStack(spacing: 12) {
@@ -878,164 +926,187 @@ struct DetailView: View {
         .focusSection()
     }
 
-    private func episodeRowView(episode ep: EpisodeItem, source src: MediaSource) -> some View {
-        HStack(spacing: 16) {
-            // Playable episode card
+    private func episodeCardView(episode ep: EpisodeItem, source src: MediaSource) -> some View {
+        let cardWidth: CGFloat = 388
+        let thumbHeight: CGFloat = 218
+
+        return Button {
+            Task {
+                await appState.startPlayback(serverId: ep.serverId, ratingKey: ep.ratingKey, startFromZero: false)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                // 16:9 Thumbnail + Episode Pill + 4K/Watched Badge + Play Icon + Progress Bar
+                ZStack(alignment: .bottomLeading) {
+                    CachedAsyncImage(
+                        urlString: !ep.thumb.isEmpty ? ep.thumb : detailItem.backdrop,
+                        maxPixelSize: 640,
+                        contentMode: .fill
+                    ) {
+                        ZStack {
+                            PFTheme.posterFallback
+                            VStack(spacing: 6) {
+                                Image(systemName: "film")
+                                    .font(.system(size: 30))
+                                    .foregroundColor(PFTheme.textDim)
+                                Text(String(format: "E%02d", ep.episodeNum))
+                                    .font(.system(size: 20, weight: .bold))
+                                    .foregroundColor(PFTheme.textMuted)
+                            }
+                        }
+                    }
+                    .frame(width: cardWidth, height: thumbHeight)
+                    .clipped()
+
+                    // Subtle vignette for crisp badges
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.45), Color.clear, Color.black.opacity(0.55)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(width: cardWidth, height: thumbHeight)
+
+                    // Top badges row: Tập N left + 4K/Watched right
+                    VStack {
+                        HStack(spacing: 8) {
+                            Text("Tập \(ep.episodeNum)")
+                                .font(.system(size: 16, weight: .black))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.68), in: Capsule(style: .continuous))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+
+                            Spacer()
+
+                            if ep.is4k == true {
+                                Text("4K")
+                                    .font(.system(size: 15, weight: .black))
+                                    .foregroundColor(.black)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(PFTheme.gold, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+
+                            if ep.watched {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 22, weight: .bold))
+                                    .foregroundColor(PFTheme.green)
+                                    .shadow(color: Color.black.opacity(0.7), radius: 6)
+                            }
+                        }
+                        .padding(12)
+                        Spacer()
+                    }
+                    .frame(width: cardWidth, height: thumbHeight)
+
+                    // Centered Play Circle
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.56))
+                            .frame(width: 54, height: 54)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.36), lineWidth: 1.6))
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundColor(.white)
+                            .offset(x: 2)
+                    }
+                    .frame(width: cardWidth, height: thumbHeight)
+
+                    // Bottom Netflix-red resume bar
+                    if ep.computedProgress > 0.01 {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(Color.white.opacity(0.24))
+                                Rectangle()
+                                    .fill(PFTheme.accent)
+                                    .frame(width: geo.size.width * CGFloat(ep.computedProgress))
+                            }
+                        }
+                        .frame(height: 6)
+                    }
+                }
+                .frame(width: cardWidth, height: thumbHeight)
+                .clipped()
+
+                // Compact Episode Info Block
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(ep.displayHeading)
+                        .font(.system(size: 21, weight: .bold))
+                        .foregroundColor(PFTheme.textPrimary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 8) {
+                        let dur = PFFormat.duration(ep.durationMs)
+                        if !dur.isEmpty {
+                            Text(dur)
+                        }
+                        if ep.viewOffsetMs > 15_000 {
+                            Text("· Dở tại \(PFFormat.clock(Double(ep.viewOffsetMs) / 1000.0))")
+                                .foregroundColor(PFTheme.accentHover)
+                        } else if ep.watched {
+                            Text("· Đã xem")
+                                .foregroundColor(PFTheme.green)
+                        }
+                    }
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(PFTheme.textMuted)
+                    .lineLimit(1)
+
+                    if let sum = ep.summary, !sum.isEmpty {
+                        Text(sum)
+                            .font(.system(size: 17, weight: .regular))
+                            .foregroundColor(PFTheme.textSecondary.opacity(0.84))
+                            .lineLimit(2)
+                            .frame(minHeight: 42, alignment: .topLeading)
+                    } else {
+                        Spacer().frame(height: 42)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(width: cardWidth, alignment: .leading)
+                .background(PFTheme.bgElevated)
+            }
+            .frame(width: cardWidth)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(PFTheme.border, lineWidth: 1)
+            )
+        }
+        .buttonStyle(CinemaCardButtonStyle(cornerRadius: 16, focusScale: 1.04))
+        .contextMenu {
             Button {
                 Task {
                     await appState.startPlayback(serverId: ep.serverId, ratingKey: ep.ratingKey, startFromZero: false)
                 }
             } label: {
-                HStack(spacing: 24) {
-                    // 260x146 16:9 thumbnail + play overlay + progress bar
-                    ZStack(alignment: .bottomLeading) {
-                        CachedAsyncImage(
-                            urlString: !ep.thumb.isEmpty ? ep.thumb : detailItem.backdrop,
-                            maxPixelSize: 520,
-                            contentMode: .fill
-                        ) {
-                            ZStack {
-                                PFTheme.posterFallback
-                                VStack(spacing: 6) {
-                                    Image(systemName: "film")
-                                        .font(.system(size: 26))
-                                        .foregroundColor(PFTheme.textDim)
-                                    Text(String(format: "E%02d", ep.episodeNum))
-                                        .font(.system(size: 18, weight: .bold))
-                                        .foregroundColor(PFTheme.textMuted)
-                                }
-                            }
-                        }
-                        .frame(width: 260, height: 146)
-                        .clipped()
-
-                        // Play badge overlay
-                        ZStack {
-                            Circle()
-                                .fill(Color.black.opacity(0.58))
-                                .frame(width: 48, height: 48)
-                                .overlay(Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 1.5))
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 20, weight: .bold))
-                                .foregroundColor(.white)
-                                .offset(x: 2)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        if ep.computedProgress > 0.01 {
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Rectangle().fill(Color.white.opacity(0.24))
-                                    Rectangle()
-                                        .fill(PFTheme.accent)
-                                        .frame(width: geo.size.width * CGFloat(ep.computedProgress))
-                                }
-                            }
-                            .frame(height: 6)
-                        }
-                    }
-                    .frame(width: 260, height: 146)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                    // Episode text metadata
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 10) {
-                            Text(ep.displayHeading)
-                                .font(.system(size: 24, weight: .bold))
-                                .foregroundColor(PFTheme.textPrimary)
-                                .lineLimit(1)
-
-                            if ep.watched {
-                                badgePill(
-                                    text: "Đã xem",
-                                    icon: nil,
-                                    fg: PFTheme.green,
-                                    bg: PFTheme.green.opacity(0.18),
-                                    border: PFTheme.green.opacity(0.40)
-                                )
-                            }
-
-                            if ep.is4k == true {
-                                badgePill(
-                                    text: "4K",
-                                    icon: nil,
-                                    fg: .black,
-                                    bg: PFTheme.gold,
-                                    border: PFTheme.gold
-                                )
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            let dur = PFFormat.duration(ep.durationMs)
-                            if !dur.isEmpty {
-                                Text(dur)
-                            }
-                            if ep.viewOffsetMs > 15_000 {
-                                Text("· Đang xem dở tại \(PFFormat.clock(Double(ep.viewOffsetMs) / 1000.0))")
-                                    .foregroundColor(PFTheme.accentHover)
-                            }
-                        }
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundColor(PFTheme.textMuted)
-
-                        if let sum = ep.summary, !sum.isEmpty {
-                            Text(sum)
-                                .font(.system(size: 19, weight: .regular))
-                                .foregroundColor(PFTheme.textSecondary.opacity(0.85))
-                                .lineLimit(2)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(14)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(PFTheme.bgElevated)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(PFTheme.border, lineWidth: 1)
-                )
+                Label(ep.viewOffsetMs > 15_000 ? "Tiếp tục xem Tập \(ep.episodeNum)" : "Phát Tập \(ep.episodeNum)", systemImage: "play.fill")
             }
-            .buttonStyle(CinemaCardButtonStyle(cornerRadius: 16, focusScale: 1.02))
 
-            // Right-side per-episode NAS & Voiceover buttons
-            HStack(spacing: 12) {
+            if ep.viewOffsetMs > 15_000 || ep.watched {
                 Button {
-                    openJobSheet(mode: "download", source: src, seasonNum: ep.seasonNum, episode: ep)
+                    Task {
+                        await appState.startPlayback(serverId: ep.serverId, ratingKey: ep.ratingKey, startFromZero: true)
+                    }
                 } label: {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 22, weight: .bold))
-                        .frame(width: 28, height: 28)
+                    Label("Phát từ đầu", systemImage: "arrow.counterclockwise")
                 }
-                .buttonStyle(
-                    CinemaGlassButtonStyle(
-                        tint: PFTheme.nas,
-                        cornerRadius: 14,
-                        horizontalPadding: 18,
-                        verticalPadding: 18
-                    )
-                )
+            }
 
-                Button {
-                    openJobSheet(mode: "voiceover", source: src, seasonNum: ep.seasonNum, episode: ep)
-                } label: {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 22, weight: .bold))
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(
-                    CinemaGlassButtonStyle(
-                        tint: PFTheme.dub,
-                        cornerRadius: 14,
-                        horizontalPadding: 18,
-                        verticalPadding: 18
-                    )
-                )
+            Button {
+                openJobSheet(mode: "download", source: src, seasonNum: ep.seasonNum, episode: ep)
+            } label: {
+                Label("Tải Tập \(ep.episodeNum) về NAS", systemImage: "arrow.down.circle.fill")
+            }
+
+            Button {
+                openJobSheet(mode: "voiceover", source: src, seasonNum: ep.seasonNum, episode: ep)
+            } label: {
+                Label("Tạo Thuyết minh Tập \(ep.episodeNum)", systemImage: "mic.fill")
             }
         }
-        .focusSection()
     }
 
     // MARK: - Plex-Style Cast & Crew Carousel (Clickable -> PersonModalView)

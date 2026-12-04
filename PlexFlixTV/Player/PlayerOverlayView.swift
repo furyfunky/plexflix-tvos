@@ -12,7 +12,7 @@ private final class PFRemoteFocusableView: UIView {
     override var canBecomeFocused: Bool { captureEnabled }
 }
 
-private final class PFPlayerRemoteCaptureController: UIViewController {
+private final class PFPlayerRemoteCaptureController: UIViewController, UIGestureRecognizerDelegate {
     var isCaptureActive: Bool = true {
         didSet {
             captureView.captureEnabled = isCaptureActive
@@ -25,10 +25,18 @@ private final class PFPlayerRemoteCaptureController: UIViewController {
         }
     }
 
+    var isPausedForScrub: Bool = false
+
     var onDirection: ((PFRemoteDirection) -> Void)?
     var onSelect: (() -> Void)?
+    var onScrubBegin: (() -> Void)?
+    var onScrubChange: ((CGFloat, CGFloat) -> Void)?
+    var onScrubEnd: ((CGFloat) -> Void)?
 
     private let captureView = PFRemoteFocusableView()
+    private var horizontalPan: UIPanGestureRecognizer?
+    private var swipeLeft: UISwipeGestureRecognizer?
+    private var swipeRight: UISwipeGestureRecognizer?
     private var lastPressDate: Date = .distantPast
     private var repeatDelayWorkItem: DispatchWorkItem?
     private var repeatTimer: Timer?
@@ -48,10 +56,23 @@ private final class PFPlayerRemoteCaptureController: UIViewController {
         captureView.isUserInteractionEnabled = isCaptureActive
         view.addSubview(captureView)
 
+        // Continuous analog Siri Remote touchpad scrubbing when PAUSED (Apple TV+ / Infuse feel)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleTouchpadPan(_:)))
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+        pan.delegate = self
+        captureView.addGestureRecognizer(pan)
+        horizontalPan = pan
+
         let directions: [UISwipeGestureRecognizer.Direction] = [.left, .right, .up, .down]
         for dir in directions {
             let swipe = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
             swipe.direction = dir
+            swipe.delegate = self
+            if dir == .left {
+                swipeLeft = swipe
+            } else if dir == .right {
+                swipeRight = swipe
+            }
             captureView.addGestureRecognizer(swipe)
         }
     }
@@ -81,16 +102,69 @@ private final class PFPlayerRemoteCaptureController: UIViewController {
         }
     }
 
+    // MARK: - UIGestureRecognizerDelegate
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard isCaptureActive else { return false }
+
+        if gestureRecognizer === horizontalPan {
+            // Only engage continuous analog scrub when PAUSED and thumb moves predominantly horizontally!
+            guard isPausedForScrub else { return false }
+            let vel = (gestureRecognizer as? UIPanGestureRecognizer)?.velocity(in: captureView) ?? .zero
+            if abs(vel.x) < 12 && abs(vel.y) < 12 { return true }
+            return abs(vel.x) >= abs(vel.y) * 1.15
+        }
+
+        if gestureRecognizer === swipeLeft || gestureRecognizer === swipeRight {
+            // While paused, horizontal continuous pan owns touchpad scrubbing cleanly
+            return !isPausedForScrub
+        }
+
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
+    }
+
+    @objc private func handleTouchpadPan(_ gesture: UIPanGestureRecognizer) {
+        guard isCaptureActive, isPausedForScrub else { return }
+        // Ignore pan immediately after a physical clickpad press
+        if Date().timeIntervalSince(lastPressDate) < 0.14 { return }
+
+        let translation = gesture.translation(in: captureView)
+        let velocity = gesture.velocity(in: captureView)
+
+        switch gesture.state {
+        case .began:
+            onScrubBegin?()
+        case .changed:
+            onScrubChange?(translation.x, velocity.x)
+        case .ended, .cancelled, .failed:
+            onScrubEnd?(velocity.x)
+        default:
+            break
+        }
+    }
+
     @objc private func handleSwipe(_ gesture: UISwipeGestureRecognizer) {
         guard isCaptureActive, gesture.state == .ended else { return }
         // Prevent duplicate dispatch if a physical clickpad press fired within 140ms
         if Date().timeIntervalSince(lastPressDate) < 0.14 { return }
         switch gesture.direction {
-        case .left: onDirection?(.left)
-        case .right: onDirection?(.right)
-        case .up: onDirection?(.up)
-        case .down: onDirection?(.down)
-        default: break
+        case .left:
+            if !isPausedForScrub { onDirection?(.left) }
+        case .right:
+            if !isPausedForScrub { onDirection?(.right) }
+        case .up:
+            onDirection?(.up)
+        case .down:
+            onDirection?(.down)
+        default:
+            break
         }
     }
 
@@ -189,20 +263,32 @@ private final class PFPlayerRemoteCaptureController: UIViewController {
 
 private struct PFPlayerRemoteCaptureView: UIViewControllerRepresentable {
     let isCaptureActive: Bool
+    let isPausedForScrub: Bool
     let onDirection: (PFRemoteDirection) -> Void
     let onSelect: () -> Void
+    let onScrubBegin: () -> Void
+    let onScrubChange: (CGFloat, CGFloat) -> Void
+    let onScrubEnd: (CGFloat) -> Void
 
     func makeUIViewController(context: Context) -> PFPlayerRemoteCaptureController {
         let vc = PFPlayerRemoteCaptureController()
         vc.isCaptureActive = isCaptureActive
+        vc.isPausedForScrub = isPausedForScrub
         vc.onDirection = onDirection
         vc.onSelect = onSelect
+        vc.onScrubBegin = onScrubBegin
+        vc.onScrubChange = onScrubChange
+        vc.onScrubEnd = onScrubEnd
         return vc
     }
 
     func updateUIViewController(_ vc: PFPlayerRemoteCaptureController, context: Context) {
+        vc.isPausedForScrub = isPausedForScrub
         vc.onDirection = onDirection
         vc.onSelect = onSelect
+        vc.onScrubBegin = onScrubBegin
+        vc.onScrubChange = onScrubChange
+        vc.onScrubEnd = onScrubEnd
         if vc.isCaptureActive != isCaptureActive {
             vc.isCaptureActive = isCaptureActive
         } else if isCaptureActive && !vc.isCaptureFocused {
@@ -256,14 +342,24 @@ struct PlayerScreenView: View {
             MPVMetalPlayerView(coordinator: vm)
                 .ignoresSafeArea()
 
-            // Native UIKit Siri Remote Capture Surface (handles BOTH physical clickpad arrows AND touchpad swipes!)
+            // Native UIKit Siri Remote Capture Surface (Clickpad arrows + Continuous Analog Touchpad Scrub when paused!)
             PFPlayerRemoteCaptureView(
                 isCaptureActive: isCanvasCaptureActive,
+                isPausedForScrub: !vm.isPlaying,
                 onDirection: { dir in
                     handleCanvasDirection(dir)
                 },
                 onSelect: {
                     handleCanvasSelect()
+                },
+                onScrubBegin: {
+                    vm.beginTouchpadScrub()
+                },
+                onScrubChange: { dx, vx in
+                    vm.updateTouchpadScrub(translationX: dx, velocityX: vx)
+                },
+                onScrubEnd: { vx in
+                    vm.endTouchpadScrub(velocityX: vx)
                 }
             )
             .ignoresSafeArea()
@@ -652,10 +748,13 @@ struct PlayerScreenView: View {
         let interpStr = vm.stats.interpolation
             ? "GPU \(vm.stats.tscale.isEmpty ? "oversample" : vm.stats.tscale) ON"
             : "OFF"
-        let motionLine = String(format: "Motion: %@ · Interp: %@ @ %.2fHz (Mistimed: %d)", syncModeStr, interpStr, dispHz, vm.stats.mistimedFrames)
-        let scalerStr = vm.stats.scalerName.isEmpty ? (vm.videoQualityProfile == .cinema4K ? "ewa_lanczossharp" : "spline36") : vm.stats.scalerName
-        let qualityLine = "Quality: \(vm.videoQualityProfile.shortLabel) (\(scalerStr)\(vm.stats.debandEnabled ? " + Deband" : ""))"
+        let matchTag = vm.stats.matchFrameRateEnabled ? "MatchHz: BẬT" : "MatchHz: TẮT"
+        let motionLine = String(format: "Motion: %@ · Interp: %@ @ %.2fHz (%@ · Mistimed: %d)", syncModeStr, interpStr, dispHz, matchTag, vm.stats.mistimedFrames)
+        let scalerStr = vm.stats.scalerName.isEmpty ? (vm.is4KContent ? "bilinear" : "spline36") : vm.stats.scalerName
+        let fastTag = vm.stats.is4KFastPath ? "⚡ 4K Fast Path (Chuẩn Infuse)" : "\(vm.videoQualityProfile.shortLabel) (\(scalerStr)\(vm.stats.debandEnabled ? " + Deband" : ""))"
+        let qualityLine = "Pipeline: \(fastTag)"
         let outChLabel = vm.stats.outputAudioChannels >= 8 ? "7.1 LPCM" : (vm.stats.outputAudioChannels >= 6 ? "5.1 LPCM" : "LPCM \(max(2, vm.stats.outputAudioChannels))ch")
+        let aoLabel = vm.stats.audioDriver.isEmpty ? "avfoundation" : vm.stats.audioDriver
 
         return VStack(alignment: .leading, spacing: 6) {
             Text(modeHeader)
@@ -667,8 +766,8 @@ struct PlayerScreenView: View {
             Text(motionLine)
                 .foregroundColor(vm.stats.interpolation ? PFTheme.gold : PFTheme.textPrimary.opacity(0.95))
             Text(qualityLine)
-                .foregroundColor(vm.videoQualityProfile == .cinema4K ? PFTheme.nas : PFTheme.textPrimary.opacity(0.95))
-            Text("Audio: \(aCodec) · \(aCh)ch · \(aSr) → \(outChLabel)")
+                .foregroundColor(vm.stats.is4KFastPath ? PFTheme.green : PFTheme.nas)
+            Text("Audio: \(aCodec) · \(aCh)ch · \(aSr) → \(outChLabel) [\(aoLabel)]")
             Text(String(format: "Buffer: %.1fs | Cache: 256MiB | Dropped: %d", vm.stats.cacheSeconds, vm.stats.droppedFrames))
             Text("Sub: \(vm.subtitleStyleSummary) (HDR 150nits) | Plex Sync: \(vm.lastSyncLabel)")
         }
@@ -829,9 +928,9 @@ struct PlayerScreenView: View {
 
                 // Subtle hint when paused & controlMenu is closed
                 if !vm.showControlMenu {
-                    Text("↓ Tùy chọn")
+                    Text(vm.isPausedScrubbing ? "Vuốt touch để tua mượt · Nhấn OK để phát ngay" : "Vuốt trái/phải để tua mượt · ↓ Tùy chọn")
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundColor(Color.white.opacity(0.58))
+                        .foregroundColor(Color.white.opacity(0.64))
                         .padding(.bottom, 10)
                 }
             }
@@ -920,21 +1019,46 @@ struct PlayerScreenView: View {
     private var scrubThumbnailCard: some View {
         let clock = PFFormat.clock(vm.scrubTargetSec)
         let caption = vm.scrubChapterTitle.map { "\(clock) · \($0)" } ?? clock
+        let fallbackBackdrop = vm.playbackInfo.backdrop.isEmpty ? vm.playbackInfo.poster : vm.playbackInfo.backdrop
 
         return VStack(spacing: 0) {
-            ZStack {
+            ZStack(alignment: .topTrailing) {
                 Color(hex: 0x101522)
                 if let img = vm.scrubThumbImage {
                     Image(uiImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                } else if vm.scrubThumbLoading {
-                    ProgressView()
-                        .tint(.white.opacity(0.75))
                 } else {
-                    Text("•••")
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundColor(.white.opacity(0.45))
+                    ZStack {
+                        CachedAsyncImage(urlString: fallbackBackdrop, maxPixelSize: 420, contentMode: .fill) {
+                            Color(hex: 0x101522)
+                        }
+                        .opacity(0.45)
+                        Color.black.opacity(0.28)
+                        VStack(spacing: 6) {
+                            Text(clock)
+                                .font(.system(size: 32, weight: .black))
+                                .monospacedDigit()
+                                .foregroundColor(.white)
+                            if let delta = vm.scrubDeltaText {
+                                Text(delta)
+                                    .font(.system(size: 18, weight: .bold))
+                                    .monospacedDigit()
+                                    .foregroundColor(PFTheme.gold)
+                            }
+                        }
+                    }
+                }
+
+                if vm.scrubThumbImage != nil, let delta = vm.scrubDeltaText {
+                    Text(delta)
+                        .font(.system(size: 16, weight: .heavy))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.72), in: Capsule(style: .continuous))
+                        .padding(8)
                 }
             }
             .frame(width: 280, height: 158)
@@ -1519,9 +1643,9 @@ private struct OptionsPickerOverlay: View {
                         }
                     }
 
-                    // 1B. Video Quality & GPU Upscaling (Cinema 4K vs Standard)
+                    // 1B. Video Quality & GPU Pipeline (Infuse Smooth 4K vs Cinema Upscale vs Standard)
                     VStack(alignment: .leading, spacing: 12) {
-                        sectionHeader("CHẤT LƯỢNG HÌNH ẢNH & UPSCALE 4K GPU", value: vm.videoQualityProfile.title)
+                        sectionHeader("CHẤT LƯỢNG HÌNH ẢNH & PIPELINE 4K", value: vm.videoQualityProfile.title)
                         HStack(spacing: 14) {
                             ForEach(VideoQualityProfile.allCases) { profile in
                                 Button(profile.shortLabel) {
@@ -1529,8 +1653,8 @@ private struct OptionsPickerOverlay: View {
                                 }
                                 .buttonStyle(CinemaChipButtonStyle(
                                     isSelected: vm.videoQualityProfile == profile,
-                                    activeColor: profile == .cinema4K ? PFTheme.nas : PFTheme.accent,
-                                    activeTextColor: profile == .cinema4K ? .black : .white
+                                    activeColor: profile == .infuseSmooth ? PFTheme.gold : (profile == .cinema4K ? PFTheme.nas : PFTheme.accent),
+                                    activeTextColor: profile == .standard ? .white : .black
                                 ))
                             }
                         }

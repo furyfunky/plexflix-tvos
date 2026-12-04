@@ -183,6 +183,9 @@ struct RootContainerView: View {
         .task {
             await appState.bootstrap()
         }
+        .onOpenURL { url in
+            appState.handleDeepLink(url)
+        }
         .sheet(item: activeRootSheet) { sheetItem in
             switch sheetItem {
             case .serverSetup:

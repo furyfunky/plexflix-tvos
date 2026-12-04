@@ -27,7 +27,7 @@ struct SettingsView: View {
     @State private var seekBackwardSec: Int = 10
     @State private var seekForwardSec: Int = 30
     @State private var displayMode: PlaybackDisplayMode = .lock60Hz
-    @State private var videoQuality: VideoQualityProfile = .cinema4K
+    @State private var videoQuality: VideoQualityProfile = .infuseSmooth
     @State private var autoPlayNext: Bool = true
     @State private var includeAdult: Bool = false
     @State private var preferredSubLang: String = "vi,en"
@@ -283,8 +283,8 @@ struct SettingsView: View {
                                 .buttonStyle(
                                     CinemaChipButtonStyle(
                                         isSelected: videoQuality == profile,
-                                        activeColor: profile == .cinema4K ? PFTheme.gold : PFTheme.accent,
-                                        activeTextColor: profile == .cinema4K ? .black : .white
+                                        activeColor: profile == .infuseSmooth ? PFTheme.gold : (profile == .cinema4K ? PFTheme.nas : PFTheme.accent),
+                                        activeTextColor: profile == .standard ? .white : .black
                                     )
                                 )
                             }
@@ -901,6 +901,7 @@ struct SettingsView: View {
 
         // Persist local Apple TV preferences using shared PFPrefsKey constants
         UserDefaults.standard.set(displayMode.rawValue, forKey: PFPrefsKey.displayMode)
+        UserDefaults.standard.set(videoQuality.rawValue, forKey: PFPrefsKey.videoQuality)
         UserDefaults.standard.set(seekBackwardSec, forKey: PFPrefsKey.seekBackSec)
         UserDefaults.standard.set(seekForwardSec, forKey: PFPrefsKey.seekFwdSec)
         UserDefaults.standard.set(preferredSubLang, forKey: PFPrefsKey.preferredSubLang)
