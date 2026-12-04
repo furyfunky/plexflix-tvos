@@ -181,12 +181,21 @@ final class APIClient {
         guard let raw = pathOrURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
         }
+        let combined: String
         if raw.hasPrefix("http://") || raw.hasPrefix("https://") {
-            return URL(string: raw)
+            combined = raw
+        } else {
+            let prefix = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+            let suffix = raw.hasPrefix("/") ? raw : "/\(raw)"
+            combined = prefix + suffix
         }
-        let prefix = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
-        let suffix = raw.hasPrefix("/") ? raw : "/\(raw)"
-        return URL(string: prefix + suffix)
+        if let direct = URL(string: combined) {
+            return direct
+        }
+        if let encoded = combined.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) {
+            return URL(string: encoded)
+        }
+        return nil
     }
 
     // MARK: - Generic Request Helper
@@ -278,18 +287,54 @@ final class APIClient {
         var comps = URLComponents()
         comps.path = "/api/detail"
         var q: [URLQueryItem] = [URLQueryItem(name: "media_type", value: item.mediaType)]
-        if let v = item.imdbId, !v.isEmpty { q.append(URLQueryItem(name: "imdb_id", value: v)) }
-        if let v = item.tmdbId, !v.isEmpty { q.append(URLQueryItem(name: "tmdb_id", value: v)) }
-        if let v = item.availability.primary?.serverId ?? item.serverId, !v.isEmpty {
-            q.append(URLQueryItem(name: "server_id", value: v))
+        // Continue Watching episode cards carry the EPISODE's IMDb/TMDB IDs, not the parent Show's.
+        // Omit them when isEpisode == true so the backend resolves the full parent Show across all servers.
+        if item.isEpisode != true {
+            if let v = item.imdbId, !v.isEmpty { q.append(URLQueryItem(name: "imdb_id", value: v)) }
+            if let v = item.tmdbId, !v.isEmpty { q.append(URLQueryItem(name: "tmdb_id", value: v)) }
         }
-        if let v = item.availability.primary?.ratingKey ?? item.ratingKey, !v.isEmpty {
-            q.append(URLQueryItem(name: "rating_key", value: v))
+        let sid = [item.serverId, item.availability.primary?.serverId]
+            .compactMap { $0 }
+            .first(where: { !$0.isEmpty })
+        if let sid {
+            q.append(URLQueryItem(name: "server_id", value: sid))
+        }
+        let rk = [
+            item.showRatingKey,
+            item.ratingKey,
+            item.availability.primary?.showRatingKey,
+            item.availability.primary?.ratingKey
+        ]
+            .compactMap { $0 }
+            .first(where: { !$0.isEmpty })
+        if let rk {
+            q.append(URLQueryItem(name: "rating_key", value: rk))
         }
         if !item.title.isEmpty { q.append(URLQueryItem(name: "title", value: item.title)) }
         if item.year > 0 { q.append(URLQueryItem(name: "year", value: String(item.year))) }
         comps.queryItems = q
         return try await request(comps.string ?? "/api/detail")
+    }
+
+    func dismissRecommendation(item: MediaCardItem, tab: String, avail: String) async throws -> DismissRecommendationResponse {
+        try await request("/api/recommendations/dismiss", method: "POST", body: [
+            "item_id": item.id,
+            "media_type": item.mediaType,
+            "title": item.title,
+            "year": item.year,
+            "imdb_id": item.imdbId ?? "",
+            "tmdb_id": item.tmdbId ?? "",
+            "tab": tab,
+            "avail": avail
+        ])
+    }
+
+    func fetchDismissedRecommendations() async throws -> DismissedRecommendationsResponse {
+        try await request("/api/recommendations/dismissed")
+    }
+
+    func clearDismissedRecommendations() async throws -> ClearDismissedResponse {
+        try await request("/api/recommendations/dismiss", method: "DELETE")
     }
 
     func fetchSeasons(serverId: String, showRatingKey: String) async throws -> SeasonsResponse {

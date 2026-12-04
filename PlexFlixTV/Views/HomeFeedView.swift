@@ -37,7 +37,19 @@ struct HomeFeedView: View {
                         if !nonEmptyRows.isEmpty {
                             LazyVStack(alignment: .leading, spacing: 26) {
                                 ForEach(nonEmptyRows) { row in
-                                    MediaRowView(row: row) { item in
+                                    let isDismissible = (row.id == "for_you" || row.id == "for_you_movies")
+                                    MediaRowView(
+                                        row: row,
+                                        hint: isDismissible ? "Giữ OK để đổi phim khác" : nil,
+                                        onDismiss: isDismissible ? { item in
+                                            Task {
+                                                await appState.dismissRecommendation(item)
+                                            }
+                                        } : nil,
+                                        onPlayDirect: { item in
+                                            appState.playPrimarySource(of: item)
+                                        }
+                                    ) { item in
                                         appState.openItem(item)
                                     }
                                 }

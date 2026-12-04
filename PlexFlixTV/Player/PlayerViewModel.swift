@@ -322,11 +322,11 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     private var nextEpisodeTask: Task<Void, Never>?
     private var toastHideTask: Task<Void, Never>?
 
-    // UserDefaults Keys
-    private static let udDisplayModeKey = "plexflix_tvos_display_mode_v1"
-    private static let udSubStyleKey = "plexflix_tvos_sub_style_v1"
-    private static let udSeekBackKey = "plexflix_tvos_seek_back_sec_v1"
-    private static let udSeekFwdKey = "plexflix_tvos_seek_fwd_sec_v1"
+    // UserDefaults Keys (shared with SettingsView via PFPrefsKey)
+    private static let udDisplayModeKey = PFPrefsKey.displayMode
+    private static let udSubStyleKey = PFPrefsKey.subStyle
+    private static let udSeekBackKey = PFPrefsKey.seekBackSec
+    private static let udSeekFwdKey = PFPrefsKey.seekFwdSec
     private static let udSubOffsetPrefix = "plexflix_tvos_sub_offset_"
 
     // MARK: - Init & Deinit
@@ -1632,7 +1632,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     }
 
     private func maybeStartNextEpisodeCountdown() {
-        guard playbackInfo.nextEpisode != nil else { return }
+        let ud = UserDefaults.standard
+        let autoNextEnabled = ud.object(forKey: PFPrefsKey.autoPlayNext) == nil ? true : ud.bool(forKey: PFPrefsKey.autoPlayNext)
+        guard autoNextEnabled, playbackInfo.nextEpisode != nil else { return }
         nextEpisodeTask?.cancel()
         nextEpisodeCountdownSec = 10
         showNextEpisodeCountdown = true
@@ -1732,12 +1734,19 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         let posSec = currentTimeSec
         let posMs = Int64(posSec * 1000.0)
 
-        // Skip Intro / Skip Credits Marker detection
+        // Skip Intro / Skip Credits Marker detection (+ optional auto-skip intro)
         let matched = playbackInfo.markers.first { mk in
             posMs >= mk.startMs && posMs <= (mk.endMs - 1_500)
         }
         if activeSkipMarker?.id != matched?.id {
             activeSkipMarker = matched
+            if let mk = matched,
+               mk.type.lowercased() == "intro",
+               UserDefaults.standard.bool(forKey: PFPrefsKey.skipIntroAuto),
+               isPlaying {
+                skipActiveMarker()
+                showPlayerToast("Đã tự động bỏ qua Intro")
+            }
         }
 
         // Poll Stats for Nerds every 500ms when visible

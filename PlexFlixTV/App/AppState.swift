@@ -47,7 +47,8 @@ final class AppState: ObservableObject {
     private var prevJobStatuses: [String: String] = [:]
     private var pollingTask: Task<Void, Never>? = nil
     private var toastTask: Task<Void, Never>? = nil
-    private let snapshotKey = "plexflix_tvos_home_snapshot_v1"
+    private var lastPlayerClosedAt: Date = .distantPast
+    private let snapshotKey = "plexflix_tvos_home_snapshot_v3"
 
     var hasActiveJobs: Bool {
         jobs.contains(where: { $0.isActive })
@@ -212,16 +213,11 @@ final class AppState: ObservableObject {
         feedCache.removeAll()
     }
 
-    // MARK: - Playback Trigger
+    // MARK: - Playback Trigger & Card Opening
 
     func openItem(_ item: MediaCardItem) {
-        // Continue Watching episode card -> play directly!
-        if item.isEpisode == true,
-           let sid = item.serverId ?? item.availability.primary?.serverId, !sid.isEmpty,
-           let rk = item.ratingKey ?? item.availability.primary?.ratingKey, !rk.isEmpty {
-            Task { await startPlayback(serverId: sid, ratingKey: rk, startFromZero: false) }
-            return
-        }
+        // Unified with PlexFlix Web/Android TV (v12:05): always open DetailView so Continue Watching
+        // episode cards resolve cleanly to the full Show (active season, sources, NAS/Voiceover, Resume).
         selectedDetailItem = item
     }
 
@@ -236,10 +232,19 @@ final class AppState: ObservableObject {
     }
 
     func startPlayback(serverId: String, ratingKey: String, startFromZero: Bool = false) async {
-        guard !loadingPlayback else { return }
+        // Guard against rapid double-tap or immediate relaunch within 1.1s of player exit
+        guard !loadingPlayback, activePlayback == nil else { return }
+        if Date().timeIntervalSince(lastPlayerClosedAt) < 1.1 {
+            return
+        }
+        let launchStartedAt = Date()
         loadingPlayback = true
         do {
             let pb = try await APIClient.shared.fetchPlayback(serverId: serverId, ratingKey: ratingKey)
+            guard lastPlayerClosedAt < launchStartedAt else {
+                loadingPlayback = false
+                return
+            }
             if pb.mediaVersions.isEmpty {
                 showToast("Không tìm thấy file media trên server Plex")
             } else {
@@ -252,6 +257,7 @@ final class AppState: ObservableObject {
     }
 
     func handlePlaybackClosed() {
+        lastPlayerClosedAt = Date()
         activePlayback = nil
         invalidateFeeds()
         Task {
@@ -260,25 +266,86 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - Watchlist Toggle
+    // MARK: - Dismiss Recommendation ("Bỏ khỏi Dành cho bạn") + Instant Auto-Refill
+
+    func dismissRecommendation(_ item: MediaCardItem) async {
+        guard serverReady else { return }
+        let targetTab = activeSection.isFeedTab ? activeSection.rawValue : "for_you"
+        let targetAvail = availFilter.rawValue
+        do {
+            let res = try await APIClient.shared.dismissRecommendation(
+                item: item,
+                tab: targetTab,
+                avail: targetAvail
+            )
+            invalidateFeeds()
+            if let updated = res.feed, activeSection.isFeedTab {
+                let cacheKey = "\(targetTab):\(targetAvail)"
+                feedCache[cacheKey] = (Date(), updated)
+                feed = updated
+                if targetTab == "for_you" && targetAvail == "all" {
+                    persistSnapshot(updated)
+                }
+            } else if activeSection.isFeedTab {
+                await loadCurrentFeed(force: true)
+            }
+            showToast("Đã ẩn “\(item.title)” và tự nạp phim mới")
+        } catch {
+            showToast("Không ẩn được phim đề xuất")
+        }
+    }
+
+    // MARK: - Watchlist Toggle (Optimistic Feed Sync)
 
     func toggleWatchlist(for item: MediaCardItem) async -> Bool {
         let wasSaved = item.inWatchlist == true
+        let nextSaved = !wasSaved
         let action = wasSaved ? "remove" : "add"
+
+        applyOptimisticWatchlist(itemId: item.id, saved: nextSaved)
+
         do {
             let res = try await APIClient.shared.toggleWatchlist(action: action, item: item)
             if res.ok == true {
                 invalidateFeeds()
-                showToast(wasSaved ? "Đã bỏ khỏi Watchlist Plex" : "Đã thêm vào Watchlist Plex")
+                showToast(wasSaved ? "Đã bỏ lưu “\(item.title)”" : "Đã lưu “\(item.title)”")
                 Task { await loadCurrentFeed(force: true) }
-                return !wasSaved
+                return nextSaved
             } else {
+                applyOptimisticWatchlist(itemId: item.id, saved: wasSaved)
                 showToast(res.error ?? "Không cập nhật được Watchlist")
             }
         } catch {
+            applyOptimisticWatchlist(itemId: item.id, saved: wasSaved)
             showToast("Lỗi Watchlist: \(error.localizedDescription)")
         }
         return wasSaved
+    }
+
+    private func applyOptimisticWatchlist(itemId: String, saved: Bool) {
+        guard let current = feed else { return }
+        let updatedHero = current.hero.map { card -> MediaCardItem in
+            guard card.id == itemId else { return card }
+            var copy = card
+            copy.inWatchlist = saved
+            return copy
+        }
+        let updatedRows = current.rows.map { row -> FeedRow in
+            let updatedItems = row.items.map { card -> MediaCardItem in
+                guard card.id == itemId else { return card }
+                var copy = card
+                copy.inWatchlist = saved
+                return copy
+            }
+            return FeedRow(id: row.id, title: row.title, subtitle: row.subtitle, isContinue: row.isContinue, items: updatedItems)
+        }
+        feed = HomeFeedResponse(
+            tab: current.tab,
+            availFilter: current.availFilter,
+            stats: current.stats,
+            hero: updatedHero,
+            rows: updatedRows
+        )
     }
 
     // MARK: - Status, Capabilities & Jobs Polling
@@ -294,6 +361,10 @@ final class AppState: ObservableObject {
         guard serverReady else { return }
         if let st = try? await APIClient.shared.fetchSettings() {
             appSettings = st
+            UserDefaults.standard.set(st.autoPlayNext, forKey: PFPrefsKey.autoPlayNext)
+            UserDefaults.standard.set(st.skipIntroAuto, forKey: PFPrefsKey.skipIntroAuto)
+            UserDefaults.standard.set(st.preferredSubLang, forKey: PFPrefsKey.preferredSubLang)
+            UserDefaults.standard.set(st.preferredAudioLang, forKey: PFPrefsKey.preferredAudioLang)
         }
     }
 

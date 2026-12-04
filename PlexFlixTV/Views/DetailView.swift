@@ -17,6 +17,8 @@ struct DetailView: View {
     @State private var isWatched: Bool
     @State private var clearedResumeOffset: Bool = false
     @State private var lastFetchedDetailId: String = ""
+    @State private var seedServerId: String?
+    @State private var seedSeasonNum: Int?
 
     // Playlist sheet state
     @State private var showPlaylistSheet: Bool = false
@@ -39,6 +41,8 @@ struct DetailView: View {
         _selectedSource = State(initialValue: initialItem.availability.primary ?? initialItem.availability.sources.first)
         _inWatchlist = State(initialValue: initialItem.inWatchlist == true)
         _isWatched = State(initialValue: initialItem.watched == true)
+        _seedServerId = State(initialValue: (initialItem.serverId?.isEmpty == false ? initialItem.serverId : nil) ?? initialItem.availability.primary?.serverId)
+        _seedSeasonNum = State(initialValue: initialItem.seasonNum)
     }
 
     // MARK: - Computed Helpers
@@ -410,6 +414,25 @@ struct DetailView: View {
                             verticalPadding: 15
                         )
                     )
+
+                    Button {
+                        let target = detailItem
+                        onClose()
+                        Task { await appState.dismissRecommendation(target) }
+                    } label: {
+                        Image(systemName: "hand.thumbsdown")
+                            .font(.system(size: 22, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(
+                        CinemaGlassButtonStyle(
+                            tint: Color(hex: 0xFCA5A5),
+                            cornerRadius: 14,
+                            horizontalPadding: 18,
+                            verticalPadding: 15
+                        )
+                    )
+                    .accessibilityLabel("Ẩn khỏi Dành cho bạn")
                 }
 
                 actionDivider
@@ -1195,6 +1218,8 @@ struct DetailView: View {
         seasons = []
         selectedSeasonIdx = 0
         selectedSource = item.availability.primary ?? item.availability.sources.first
+        seedServerId = (item.serverId?.isEmpty == false ? item.serverId : nil) ?? item.availability.primary?.serverId
+        seedSeasonNum = item.seasonNum
         inWatchlist = item.inWatchlist == true
         isWatched = item.watched == true
         clearedResumeOffset = false
@@ -1213,18 +1238,20 @@ struct DetailView: View {
         do {
             let res = try await APIClient.shared.fetchDetail(for: seed)
             if Task.isCancelled { return }
-            var enriched = res.item
-            if seed.inWatchlist != nil && enriched.inWatchlist == nil {
-                enriched.inWatchlist = seed.inWatchlist
-            }
+            let enriched = res.item.merged(withFallback: seed)
             lastFetchedDetailId = enriched.id
             detailItem = enriched
             similar = res.similar
             inWatchlist = enriched.inWatchlist ?? inWatchlist
             isWatched = enriched.watched ?? isWatched
+
+            let preferredServerId = seedServerId ?? selectedSource?.serverId
             if let currentId = selectedSource?.id,
-               let refreshedMatch = enriched.availability.sources.first(where: { $0.id == currentId }) {
-                selectedSource = refreshedMatch
+               let exactMatch = enriched.availability.sources.first(where: { $0.id == currentId }) {
+                selectedSource = exactMatch
+            } else if let sid = preferredServerId, !sid.isEmpty,
+                      let serverMatch = enriched.availability.sources.first(where: { $0.serverId == sid }) {
+                selectedSource = serverMatch
             } else if let primary = enriched.availability.primary ?? enriched.availability.sources.first {
                 selectedSource = primary
             }
@@ -1253,7 +1280,12 @@ struct DetailView: View {
             let res = try await APIClient.shared.fetchSeasons(serverId: src.serverId, showRatingKey: showKey)
             if !Task.isCancelled {
                 seasons = res.seasons
-                selectedSeasonIdx = 0
+                if let targetSeason = seedSeasonNum, targetSeason > 0,
+                   let matchIdx = res.seasons.firstIndex(where: { $0.seasonNum == targetSeason }) {
+                    selectedSeasonIdx = matchIdx
+                } else {
+                    selectedSeasonIdx = 0
+                }
             }
         } catch {
             if !Task.isCancelled {

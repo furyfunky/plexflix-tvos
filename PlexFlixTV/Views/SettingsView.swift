@@ -8,7 +8,7 @@ private struct LangPreset: Identifiable, Hashable {
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
 
-    private static let displayModeKey = "plexflix_tvos_display_mode"
+    private static let displayModeKey = PFPrefsKey.displayMode
     private static let seekBackwardOptions = [5, 10, 15, 30, 60]
     private static let seekForwardOptions = [5, 10, 15, 30, 60, 90]
 
@@ -20,7 +20,7 @@ struct SettingsView: View {
 
     private static let audioLangPresets: [LangPreset] = [
         LangPreset(id: "vi,en,ko,zh,ja", label: "Việt → Gốc"),
-        LangPreset(id: "en,ko,zh,ja,vi", label: "Tiếng gốc"),
+        LangPreset(id: "ko,zh,ja,en,vi", label: "Tiếng gốc ưu tiên"),
         LangPreset(id: "en,vi", label: "Tiếng Anh")
     ]
 
@@ -31,6 +31,9 @@ struct SettingsView: View {
     @State private var includeAdult: Bool = false
     @State private var preferredSubLang: String = "vi,en"
     @State private var preferredAudioLang: String = "vi,en,ko,zh,ja"
+
+    @State private var dismissedCount: Int = 0
+    @State private var clearingDismissed: Bool = false
 
     @State private var loadingSettings: Bool = false
     @State private var savingSettings: Bool = false
@@ -340,22 +343,44 @@ struct SettingsView: View {
                     }
                     .focusSection()
 
-                    // Save Button
-                    Button {
-                        Task { await saveSettings() }
-                    } label: {
-                        HStack(spacing: 10) {
-                            if savingSettings {
-                                ProgressView()
-                                    .tint(.white)
-                            } else {
-                                Image(systemName: "checkmark.circle.fill")
+                    // Save Button + Restore Dismissed Recommendations
+                    HStack(spacing: 16) {
+                        Button {
+                            Task { await saveSettings() }
+                        } label: {
+                            HStack(spacing: 10) {
+                                if savingSettings {
+                                    ProgressView()
+                                        .tint(.white)
+                                } else {
+                                    Image(systemName: "checkmark.circle.fill")
+                                }
+                                Text(savingSettings ? "Đang lưu..." : "Lưu cài đặt")
                             }
-                            Text(savingSettings ? "Đang lưu..." : "Lưu cài đặt")
+                        }
+                        .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent, cornerRadius: 14, horizontalPadding: 32, verticalPadding: 16))
+                        .disabled(savingSettings)
+
+                        if dismissedCount > 0 {
+                            Button {
+                                Task { await restoreDismissedRecommendations() }
+                            } label: {
+                                HStack(spacing: 9) {
+                                    if clearingDismissed {
+                                        ProgressView()
+                                            .tint(PFTheme.textPrimary)
+                                    } else {
+                                        Image(systemName: "arrow.uturn.backward.circle.fill")
+                                            .foregroundColor(PFTheme.amber)
+                                    }
+                                    Text("Khôi phục \(dismissedCount) phim đã ẩn")
+                                }
+                            }
+                            .buttonStyle(CinemaGlassButtonStyle(cornerRadius: 14, horizontalPadding: 22, verticalPadding: 16))
+                            .disabled(clearingDismissed)
                         }
                     }
-                    .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent, cornerRadius: 14, horizontalPadding: 32, verticalPadding: 16))
-                    .disabled(savingSettings)
+                    .focusSection()
                 }
             }
         }
@@ -797,24 +822,43 @@ struct SettingsView: View {
         async let s: Void = appState.refreshSettings()
         async let st: Void = appState.refreshStatus()
         async let cap: Void = appState.refreshCapabilities(force: true)
-        _ = await (s, st, cap)
+        async let disCount: Int = fetchDismissedCountSilently()
+        let (_, _, _, count) = await (s, st, cap, disCount)
         if let loaded = appState.appSettings {
             applySettings(loaded)
         }
+        dismissedCount = count
         loadingSettings = false
+    }
+
+    private func fetchDismissedCountSilently() async -> Int {
+        (try? await APIClient.shared.fetchDismissedRecommendations().count) ?? dismissedCount
+    }
+
+    private func restoreDismissedRecommendations() async {
+        clearingDismissed = true
+        defer { clearingDismissed = false }
+        do {
+            let res = try await APIClient.shared.clearDismissedRecommendations()
+            dismissedCount = 0
+            appState.invalidateFeeds()
+            appState.showToast("Đã khôi phục \(res.cleared) phim đã ẩn khỏi Dành cho bạn")
+        } catch {
+            appState.showToast("Không khôi phục được: \(error.localizedDescription)")
+        }
     }
 
     private func saveSettings() async {
         savingSettings = true
         defer { savingSettings = false }
 
-        // Persist local Apple TV preferences immediately
-        UserDefaults.standard.set(displayMode.rawValue, forKey: Self.displayModeKey)
-        UserDefaults.standard.set(seekBackwardSec, forKey: "plexflix_tvos_seek_backward_sec")
-        UserDefaults.standard.set(seekForwardSec, forKey: "plexflix_tvos_seek_forward_sec")
-        UserDefaults.standard.set(preferredSubLang, forKey: "plexflix_tvos_preferred_sub_lang")
-        UserDefaults.standard.set(preferredAudioLang, forKey: "plexflix_tvos_preferred_audio_lang")
-        UserDefaults.standard.set(autoPlayNext, forKey: "plexflix_tvos_auto_play_next")
+        // Persist local Apple TV preferences using shared PFPrefsKey constants
+        UserDefaults.standard.set(displayMode.rawValue, forKey: PFPrefsKey.displayMode)
+        UserDefaults.standard.set(seekBackwardSec, forKey: PFPrefsKey.seekBackSec)
+        UserDefaults.standard.set(seekForwardSec, forKey: PFPrefsKey.seekFwdSec)
+        UserDefaults.standard.set(preferredSubLang, forKey: PFPrefsKey.preferredSubLang)
+        UserDefaults.standard.set(preferredAudioLang, forKey: PFPrefsKey.preferredAudioLang)
+        UserDefaults.standard.set(autoPlayNext, forKey: PFPrefsKey.autoPlayNext)
 
         let payload: [String: Any] = [
             "include_adult": includeAdult,
@@ -892,9 +936,8 @@ struct SettingsView: View {
 
     private func matchAudioPreset(_ raw: String) -> String {
         let norm = raw.lowercased().replacingOccurrences(of: " ", with: "")
-        if norm == "en,vi" { return "en,vi" }
-        if norm.hasPrefix("en,ko") || norm.hasPrefix("ko") || norm.hasPrefix("zh") || norm.hasPrefix("ja") {
-            return "en,ko,zh,ja,vi"
+        if norm.hasPrefix("ko") || norm.hasPrefix("zh") || norm.hasPrefix("ja") {
+            return "ko,zh,ja,en,vi"
         }
         if norm.hasPrefix("en") { return "en,vi" }
         return "vi,en,ko,zh,ja"

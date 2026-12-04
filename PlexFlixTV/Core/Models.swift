@@ -331,19 +331,155 @@ struct MediaCardItem: Codable, Hashable, Identifiable {
     var formattedEpisodeSubtitle: String? {
         guard isEpisode == true else { return nil }
         let raw = (episodeTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if let e = episodeNum, e > 0 {
-            if raw.isEmpty || raw.lowercased() == "episode \(e)" || raw.lowercased() == "tập \(e)" {
-                return "Tập \(e)"
-            }
-            return raw
+        if raw.isEmpty {
+            if let e = episodeNum, e > 0 { return "Tập \(e)" }
+            return episodeCodeBadge
         }
-        return raw.isEmpty ? nil : raw
+        if let regex = try? NSRegularExpression(pattern: "^(?:episode|ep\\.?|tập|tap)\\s*0*(\\d+)$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+           let numRange = Range(match.range(at: 1), in: raw),
+           let num = Int(raw[numRange]) {
+            return "Tập \(num)"
+        }
+        return raw
     }
 
     var hasResumeProgress: Bool {
-        if let off = viewOffsetMs, off > 15_000 { return true }
+        let primaryOffset = availability.primary?.viewOffsetMs ?? 0
+        if max(viewOffsetMs ?? 0, primaryOffset) > 15_000 { return true }
         if let pct = progressPct, pct > 1.0 { return true }
         return false
+    }
+
+    init(
+        id: String,
+        mediaType: String,
+        title: String,
+        originalTitle: String?,
+        episodeTitle: String?,
+        seasonNum: Int?,
+        episodeNum: Int?,
+        isEpisode: Bool?,
+        serverId: String?,
+        serverName: String?,
+        ratingKey: String?,
+        showRatingKey: String?,
+        year: Int,
+        imdbId: String?,
+        tmdbId: String?,
+        plexGuid: String?,
+        discoverRatingKey: String?,
+        rating: Double,
+        imdbRating: Double?,
+        summary: String,
+        tagline: String?,
+        contentRating: String?,
+        studio: String?,
+        genres: [String]?,
+        countries: [String]?,
+        directors: [String]?,
+        cast: [String]?,
+        durationMs: Int64?,
+        leafCount: Int?,
+        watched: Bool?,
+        viewOffsetMs: Int64?,
+        progressPct: Double?,
+        poster: String,
+        backdrop: String,
+        episodeThumb: String?,
+        inWatchlist: Bool?,
+        matchScore: Int?,
+        badgeHint: String?,
+        trailerYoutubeId: String?,
+        availability: Availability
+    ) {
+        self.id = id
+        self.mediaType = mediaType
+        self.title = title
+        self.originalTitle = originalTitle
+        self.episodeTitle = episodeTitle
+        self.seasonNum = seasonNum
+        self.episodeNum = episodeNum
+        self.isEpisode = isEpisode
+        self.serverId = serverId
+        self.serverName = serverName
+        self.ratingKey = ratingKey
+        self.showRatingKey = showRatingKey
+        self.year = year
+        self.imdbId = imdbId
+        self.tmdbId = tmdbId
+        self.plexGuid = plexGuid
+        self.discoverRatingKey = discoverRatingKey
+        self.rating = rating
+        self.imdbRating = imdbRating
+        self.summary = summary
+        self.tagline = tagline
+        self.contentRating = contentRating
+        self.studio = studio
+        self.genres = genres
+        self.countries = countries
+        self.directors = directors
+        self.cast = cast
+        self.durationMs = durationMs
+        self.leafCount = leafCount
+        self.watched = watched
+        self.viewOffsetMs = viewOffsetMs
+        self.progressPct = progressPct
+        self.poster = poster
+        self.backdrop = backdrop
+        self.episodeThumb = episodeThumb
+        self.inWatchlist = inWatchlist
+        self.matchScore = matchScore
+        self.badgeHint = badgeHint
+        self.trailerYoutubeId = trailerYoutubeId
+        self.availability = availability
+    }
+
+    /// Preserves seed metadata (poster/backdrop/summary/genres/countries/rating/watchlist)
+    /// when `/api/detail` returns sparser fields (e.g. external Douban/AniList/JustWatch cards).
+    func merged(withFallback seed: MediaCardItem) -> MediaCardItem {
+        MediaCardItem(
+            id: id.isEmpty ? seed.id : id,
+            mediaType: mediaType.isEmpty ? seed.mediaType : mediaType,
+            title: title.isEmpty ? seed.title : title,
+            originalTitle: (originalTitle?.isEmpty == false) ? originalTitle : seed.originalTitle,
+            episodeTitle: (episodeTitle?.isEmpty == false) ? episodeTitle : seed.episodeTitle,
+            seasonNum: seasonNum ?? seed.seasonNum,
+            episodeNum: episodeNum ?? seed.episodeNum,
+            isEpisode: isEpisode ?? seed.isEpisode,
+            serverId: (serverId?.isEmpty == false) ? serverId : seed.serverId,
+            serverName: (serverName?.isEmpty == false) ? serverName : seed.serverName,
+            ratingKey: (ratingKey?.isEmpty == false) ? ratingKey : seed.ratingKey,
+            showRatingKey: (showRatingKey?.isEmpty == false) ? showRatingKey : seed.showRatingKey,
+            year: year > 0 ? year : seed.year,
+            imdbId: (imdbId?.isEmpty == false) ? imdbId : seed.imdbId,
+            tmdbId: (tmdbId?.isEmpty == false) ? tmdbId : seed.tmdbId,
+            plexGuid: (plexGuid?.isEmpty == false) ? plexGuid : seed.plexGuid,
+            discoverRatingKey: (discoverRatingKey?.isEmpty == false) ? discoverRatingKey : seed.discoverRatingKey,
+            rating: rating > 0 ? rating : seed.rating,
+            imdbRating: (imdbRating ?? 0) > 0 ? imdbRating : seed.imdbRating,
+            summary: summary.isEmpty ? seed.summary : summary,
+            tagline: (tagline?.isEmpty == false) ? tagline : seed.tagline,
+            contentRating: (contentRating?.isEmpty == false) ? contentRating : seed.contentRating,
+            studio: (studio?.isEmpty == false) ? studio : seed.studio,
+            genres: (genres?.isEmpty == false) ? genres : seed.genres,
+            countries: (countries?.isEmpty == false) ? countries : seed.countries,
+            directors: (directors?.isEmpty == false) ? directors : seed.directors,
+            cast: (cast?.isEmpty == false) ? cast : seed.cast,
+            durationMs: (durationMs ?? 0) > 0 ? durationMs : seed.durationMs,
+            leafCount: (leafCount ?? 0) > 0 ? leafCount : seed.leafCount,
+            watched: watched ?? seed.watched,
+            viewOffsetMs: (viewOffsetMs ?? 0) > 0 ? viewOffsetMs : seed.viewOffsetMs,
+            progressPct: (progressPct ?? 0) > 0 ? progressPct : seed.progressPct,
+            poster: poster.isEmpty ? seed.poster : poster,
+            backdrop: backdrop.isEmpty ? seed.backdrop : backdrop,
+            episodeThumb: (episodeThumb?.isEmpty == false) ? episodeThumb : seed.episodeThumb,
+            inWatchlist: inWatchlist ?? seed.inWatchlist,
+            matchScore: matchScore ?? seed.matchScore,
+            badgeHint: (badgeHint?.isEmpty == false) ? badgeHint : seed.badgeHint,
+            trailerYoutubeId: (trailerYoutubeId?.isEmpty == false) ? trailerYoutubeId : seed.trailerYoutubeId,
+            availability: availability.available || !seed.availability.available ? availability : seed.availability
+        )
     }
 }
 
@@ -503,7 +639,12 @@ struct EpisodeItem: Codable, Hashable, Identifiable {
     var displayHeading: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let low = trimmed.lowercased()
-        if trimmed.isEmpty || low == "episode \(episodeNum)" || low == "tập \(episodeNum)" {
+        if trimmed.isEmpty
+            || low == "episode \(episodeNum)"
+            || low == "ep \(episodeNum)"
+            || low == "ep. \(episodeNum)"
+            || low == "tập \(episodeNum)"
+            || low == "tap \(episodeNum)" {
             return "Tập \(episodeNum)"
         }
         return "Tập \(episodeNum): \(trimmed)"
@@ -1517,6 +1658,61 @@ struct JobSheetRequest: Identifiable, Hashable {
     let seasons: [SeasonItem]
     let initialSeasonNum: Int?
     let initialEpisode: EpisodeItem?
+}
+
+// MARK: - Dismissed Recommendations
+
+struct DismissRecommendationResponse: Codable {
+    let ok: Bool
+    let dismissedKey: String?
+    let feed: HomeFeedResponse?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, feed
+        case dismissedKey = "dismissed_key"
+    }
+}
+
+struct DismissedRecommendationItem: Codable, Hashable, Identifiable {
+    var id: String { itemKey }
+    let itemKey: String
+    let mediaType: String
+    let title: String
+    let imdbId: String?
+    let tmdbId: String?
+    let dismissedAt: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case itemKey = "item_key"
+        case mediaType = "media_type"
+        case imdbId = "imdb_id"
+        case tmdbId = "tmdb_id"
+        case dismissedAt = "dismissed_at"
+    }
+}
+
+struct DismissedRecommendationsResponse: Codable {
+    let items: [DismissedRecommendationItem]
+    let count: Int
+}
+
+struct ClearDismissedResponse: Codable {
+    let ok: Bool
+    let cleared: Int
+}
+
+// MARK: - Unified UserDefaults Keys (Shared across SettingsView & PlayerViewModel)
+
+enum PFPrefsKey {
+    static let displayMode = "plexflix_tvos_display_mode_v1"
+    static let seekBackSec = "plexflix_tvos_seek_back_sec_v1"
+    static let seekFwdSec = "plexflix_tvos_seek_fwd_sec_v1"
+    static let subStyle = "plexflix_tvos_sub_style_v1"
+    static let autoPlayNext = "plexflix_tvos_auto_play_next_v1"
+    static let skipIntroAuto = "plexflix_tvos_skip_intro_auto_v1"
+    static let preferredSubLang = "plexflix_tvos_preferred_sub_lang_v1"
+    static let preferredAudioLang = "plexflix_tvos_preferred_audio_lang_v1"
 }
 
 // MARK: - Player Preferences & Modes

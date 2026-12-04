@@ -434,7 +434,7 @@ struct ExploreView: View {
                 mediaType: mediaType,
                 avail: appState.availFilter.rawValue,
                 sort: sortBy,
-                limit: 60
+                limit: 24
             )
             guard !Task.isCancelled else { return }
             data = res

@@ -5,6 +5,8 @@ import SwiftUI
 struct MediaCardView: View {
     let item: MediaCardItem
     var isWide: Bool = false
+    var onDismiss: ((MediaCardItem) -> Void)? = nil
+    var onPlayDirect: ((MediaCardItem) -> Void)? = nil
     let onSelect: (MediaCardItem) -> Void
 
     private var cardWidth: CGFloat {
@@ -36,11 +38,10 @@ struct MediaCardView: View {
         if isWide, let epSub = item.formattedEpisodeSubtitle, !epSub.isEmpty {
             return epSub
         }
-        let typeLabel = item.isShow ? "Phim Bộ" : "Phim Lẻ"
         if item.year > 0 {
-            return "\(item.year) · \(typeLabel)"
+            return "\(item.year)"
         }
-        return typeLabel
+        return item.isShow ? "Phim Bộ" : "Phim Lẻ"
     }
 
     private var progressFraction: CGFloat? {
@@ -49,7 +50,7 @@ struct MediaCardView: View {
     }
 
     var body: some View {
-        Button {
+        let cardButton = Button {
             onSelect(item)
         } label: {
             VStack(alignment: .leading, spacing: 0) {
@@ -61,6 +62,33 @@ struct MediaCardView: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(CinemaCardButtonStyle(cornerRadius: 14, focusScale: isWide ? 1.055 : 1.07))
+
+        if let onDismiss {
+            cardButton
+                .contextMenu {
+                    Button(role: .destructive) {
+                        onDismiss(item)
+                    } label: {
+                        Label("Bỏ khỏi Dành cho bạn (đổi phim khác)", systemImage: "hand.thumbsdown.fill")
+                    }
+
+                    Button {
+                        onSelect(item)
+                    } label: {
+                        Label("Xem chi tiết phim", systemImage: "info.circle.fill")
+                    }
+
+                    if item.availability.available, let onPlayDirect {
+                        Button {
+                            onPlayDirect(item)
+                        } label: {
+                            Label(item.hasResumeProgress ? "Tiếp tục phát" : "Phát ngay", systemImage: "play.fill")
+                        }
+                    }
+                }
+        } else {
+            cardButton
+        }
     }
 
     // MARK: - Artwork & Overlays
@@ -224,6 +252,9 @@ struct MediaCardView: View {
 
 struct MediaRowView: View {
     let row: FeedRow
+    var hint: String? = nil
+    var onDismiss: ((MediaCardItem) -> Void)? = nil
+    var onPlayDirect: ((MediaCardItem) -> Void)? = nil
     let onSelect: (MediaCardItem) -> Void
 
     private var isWideRow: Bool {
@@ -243,6 +274,22 @@ struct MediaRowView: View {
                     Text("\(row.items.count) phim")
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(PFTheme.textMuted)
+
+                    if let hint, !hint.isEmpty {
+                        Text(hint)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(PFTheme.textSecondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(Color.white.opacity(0.09))
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                            )
+                    }
                 }
 
                 if let subtitle = row.subtitle,
@@ -262,6 +309,8 @@ struct MediaRowView: View {
                         MediaCardView(
                             item: item,
                             isWide: isWideRow,
+                            onDismiss: onDismiss,
+                            onPlayDirect: onPlayDirect,
                             onSelect: onSelect
                         )
                     }
