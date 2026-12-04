@@ -519,6 +519,7 @@ struct PlayerScreenView: View {
         }
         .animation(.easeOut(duration: 0.18), value: vm.showTopBanner)
         .animation(.easeOut(duration: 0.18), value: vm.showScrubStrip)
+        .animation(.easeOut(duration: 0.16), value: vm.isPausedScrubbing)
         .animation(.easeOut(duration: 0.18), value: vm.showControlMenu)
         .animation(.easeOut(duration: 0.15), value: vm.quickSeekBadgeText)
         .animation(.easeOut(duration: 0.16), value: vm.playPulseIcon)
@@ -655,6 +656,12 @@ struct PlayerScreenView: View {
         }
         if vm.showControlMenu {
             vm.closeControlMenu()
+            DispatchQueue.main.async { focusTarget = .videoCanvas }
+            return
+        }
+        if vm.isPausedScrubbing {
+            // Plex / Netflix behavior: Back while scrubbing snaps cleanly back to original paused position instead of exiting!
+            vm.cancelPausedScrub()
             DispatchQueue.main.async { focusTarget = .videoCanvas }
             return
         }
@@ -899,6 +906,8 @@ struct PlayerScreenView: View {
                     GeometryReader { geo in
                         let trackW = max(1, geo.size.width)
                         let fillW = trackW * fraction
+                        let anchorFraction = CGFloat(min(1.0, max(0.0, vm.currentTimeSec / dur)))
+                        let anchorX = trackW * anchorFraction
                         ZStack(alignment: .leading) {
                             Capsule(style: .continuous)
                                 .fill(Color.white.opacity(0.24))
@@ -907,6 +916,14 @@ struct PlayerScreenView: View {
                             Capsule(style: .continuous)
                                 .fill(PFTheme.accent)
                                 .frame(width: max(6, fillW), height: 6)
+
+                            // Original paused position anchor tick while scrubbing (Plex / Apple TV+ style)
+                            if vm.isPausedScrubbing {
+                                Capsule(style: .continuous)
+                                    .fill(Color.white.opacity(0.65))
+                                    .frame(width: 4, height: 14)
+                                    .offset(x: max(0, min(trackW - 4, anchorX - 2)))
+                            }
 
                             Circle()
                                 .fill(Color.white)
@@ -928,7 +945,7 @@ struct PlayerScreenView: View {
 
                 // Subtle hint when paused & controlMenu is closed
                 if !vm.showControlMenu {
-                    Text(vm.isPausedScrubbing ? "Vuốt touch để tua mượt · Nhấn OK để phát ngay" : "Vuốt trái/phải để tua mượt · ↓ Tùy chọn")
+                    Text(vm.isPausedScrubbing ? "OK để nhảy tới đoạn này · Back để quay lại vị trí cũ" : "Vuốt trái/phải để tua mượt · ↓ Tùy chọn")
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundColor(Color.white.opacity(0.64))
                         .padding(.bottom, 10)

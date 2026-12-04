@@ -687,7 +687,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
 
     func openControlMenu() {
         if isPausedScrubbing {
-            commitPausedScrub(andResume: false)
+            cancelPausedScrub()
         }
         topBannerHideTask?.cancel()
         playPulseHideTask?.cancel()
@@ -904,13 +904,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
             requestScrubThumbnail(for: scrubTargetSec)
         }
 
-        // Schedule ONE single clean seek after thumb lifts (cancelled immediately if user touches again or clicks OK!)
+        // Plex / Netflix / Apple TV+ paused-scrub behavior:
+        // NEVER auto-seek when thumb lifts — stay parked at the previewed timestamp until user presses OK/Play to jump,
+        // or presses Back (Menu) to cancel and snap cleanly back to the original paused position!
         scrubCommitTask?.cancel()
-        scrubCommitTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 420_000_000)
-            guard let self, !Task.isCancelled, !self.isTouchpadPanActive else { return }
-            self.commitPausedScrub(andResume: false)
-        }
     }
 
     private func updateScrubDeltaText() {
@@ -963,13 +960,20 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
 
         requestScrubThumbnail(for: scrubTargetSec)
 
-        // Single debounced seek 600ms after last tap (or immediate commit + resume on Select!)
+        // Stay in paused scrub preview until explicit OK/Play (commit) or Back (cancel back to original position)
         scrubCommitTask?.cancel()
-        scrubCommitTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            guard let self, !Task.isCancelled, !self.isTouchpadPanActive else { return }
-            self.commitPausedScrub(andResume: false)
-        }
+    }
+
+    func cancelPausedScrub() {
+        isTouchpadPanActive = false
+        scrubCommitTask?.cancel()
+        guard isPausedScrubbing else { return }
+        isPausedScrubbing = false
+        scrubTargetSec = currentTimeSec
+        scrubDeltaText = nil
+        scrubChapterTitle = nil
+        scrubRepeatCount = 0
+        scrubLastDir = 0
     }
 
     func commitPausedScrub(andResume: Bool) {
