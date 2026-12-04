@@ -27,6 +27,7 @@ private enum RootSheetItem: Identifiable {
 
 struct RootContainerView: View {
     @EnvironmentObject var appState: AppState
+    @Namespace private var rootFocusNamespace
 
     private var activeRootSheet: Binding<RootSheetItem?> {
         Binding(
@@ -53,34 +54,35 @@ struct RootContainerView: View {
             PFTheme.bg.ignoresSafeArea()
 
             if appState.serverReady {
-                // Main Content Shell + Side Rail (focus-locked whenever Detail/Player/Loading overlay is open)
-                ZStack(alignment: .leading) {
+                // Non-overlapping HStack shell: SideRail strictly left, Main Content strictly right.
+                // Default focus ALWAYS lands in Main Content (sidebar NEVER auto-opens on launch or back!).
+                HStack(spacing: 0) {
+                    SideRailView {
+                        appState.requestContentFocus()
+                    }
+                    .zIndex(40)
+
                     ZStack(alignment: .topTrailing) {
                         activeContentView
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .padding(.leading, 92)
 
                         if showsFloatingAvailBar {
-                            FloatingAvailBarView()
-                                .padding(.top, 26)
-                                .padding(.trailing, 48)
-                                .zIndex(20)
+                            HStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                FloatingAvailBarView()
+                            }
+                            .padding(.top, 22)
+                            .padding(.trailing, 48)
+                            .focusSection()
+                            .zIndex(20)
                         }
                     }
-
-                    // Dark Scrim when Side Rail Expands
-                    if appState.sidebarExpanded {
-                        Color.black.opacity(0.55)
-                            .ignoresSafeArea()
-                            .transition(.opacity)
-                            .zIndex(30)
-                    }
-
-                    // Left Collapsible Glass Side Rail
-                    SideRailView()
-                        .zIndex(40)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .focusSection()
+                    .prefersDefaultFocus(true, in: rootFocusNamespace)
                 }
-                .disabled(appState.selectedDetailItem != nil || appState.activePlayback != nil || appState.loadingPlayback)
+                .focusScope(rootFocusNamespace)
+                .disabled(appState.selectedDetailItem != nil || appState.loadingPlayback)
             } else if appState.discoveringServer {
                 VStack(spacing: 28) {
                     brandLogoLarge
@@ -98,6 +100,9 @@ struct RootContainerView: View {
             if let detailItem = appState.selectedDetailItem {
                 DetailView(initialItem: detailItem) {
                     appState.selectedDetailItem = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        appState.requestContentFocus()
+                    }
                 }
                 .transition(.opacity)
                 .zIndex(60)

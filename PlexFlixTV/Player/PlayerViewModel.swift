@@ -17,6 +17,7 @@ enum PlayerActiveSheet: String, Identifiable, Equatable {
 
 struct ResolvedAudioOption: Identifiable, Hashable {
     let id: String
+    let versionIndex: Int
     let ordinal: Int
     let mpvTrackId: Int?
     let plexStream: AudioStreamInfo?
@@ -24,6 +25,8 @@ struct ResolvedAudioOption: Identifiable, Hashable {
     let detailBadge: String
     let langCode: String
     let codec: String
+    let isVietnameseDub: Bool
+    let requiresVersionSwitch: Bool
     let isSelected: Bool
 }
 
@@ -339,6 +342,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
             self.trackPrefsMemory = EffectiveTrackPrefs(from: saved)
         }
         loadPreferences()
+        self.activeVersionIndex = Self.pickInitialVersionIndex(for: launch.info, memory: self.trackPrefsMemory)
         loadSubtitleOffsetForCurrentMedia()
         rebuildResolvedTrackLists()
         startTicker()
@@ -1056,17 +1060,19 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     }
 
     private func rebuildResolvedTrackLists() {
-        // 1. Audio Tracks
+        // 1. Audio Tracks (Current version + unique tracks from alternate media_versions such as .ThuyetMinh.VI!)
         let plexAudios = audioStreams
         let mpvAudios = mpvTracks.filter { $0.type == "audio" }
+        var options: [ResolvedAudioOption] = []
 
         if isServerRemuxActive && plexAudios.count > 1 {
-            resolvedAudioTracks = plexAudios.enumerated().map { idx, stream in
+            options = plexAudios.enumerated().map { idx, stream in
                 let codec = stream.codec.uppercased()
                 let ch = stream.channelLabel
                 let badge = [codec, ch].filter { !$0.isEmpty }.joined(separator: " · ")
                 return ResolvedAudioOption(
-                    id: "remux:\(idx)",
+                    id: "remux:\(activeVersionIndex):\(idx)",
+                    versionIndex: activeVersionIndex,
                     ordinal: idx,
                     mpvTrackId: nil,
                     plexStream: stream,
@@ -1074,11 +1080,12 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
                     detailBadge: badge,
                     langCode: !stream.languageCode.isEmpty ? stream.languageCode : stream.language,
                     codec: stream.codec,
+                    isVietnameseDub: stream.isVietnameseDub,
+                    requiresVersionSwitch: false,
                     isSelected: idx == selectedAudioOrdinal
                 )
             }
         } else if !mpvAudios.isEmpty {
-            var options: [ResolvedAudioOption] = []
             for (idx, tr) in mpvAudios.enumerated() {
                 let plexA = idx < plexAudios.count ? plexAudios[idx] : nil
                 let label: String
@@ -1097,13 +1104,17 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
                 let lang = !(plexA?.languageCode.isEmpty ?? true)
                     ? (plexA?.languageCode ?? "")
                     : (!(plexA?.language.isEmpty ?? true) ? (plexA?.language ?? "") : tr.lang)
+                let isViDub = plexA?.isVietnameseDub
+                    ?? (Self.isVietnamese(langCode: lang, lang: lang, title: tr.title, displayTitle: label)
+                        || Self.isDubHint(Self.normalizeAscii(label)))
 
                 if tr.isSelected {
                     selectedAudioOrdinal = idx
                 }
                 options.append(
                     ResolvedAudioOption(
-                        id: "mpv_a:\(tr.id)",
+                        id: "mpv_a:\(activeVersionIndex):\(tr.id)",
+                        versionIndex: activeVersionIndex,
                         ordinal: idx,
                         mpvTrackId: tr.id,
                         plexStream: plexA,
@@ -1111,16 +1122,18 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
                         detailBadge: badge,
                         langCode: lang,
                         codec: codecStr,
+                        isVietnameseDub: isViDub,
+                        requiresVersionSwitch: false,
                         isSelected: tr.isSelected
                     )
                 )
             }
-            resolvedAudioTracks = options
         } else {
-            resolvedAudioTracks = plexAudios.enumerated().map { idx, stream in
+            options = plexAudios.enumerated().map { idx, stream in
                 let badge = [stream.codec.uppercased(), stream.channelLabel].filter { !$0.isEmpty }.joined(separator: " · ")
                 return ResolvedAudioOption(
-                    id: "meta_a:\(idx)",
+                    id: "meta_a:\(activeVersionIndex):\(idx)",
+                    versionIndex: activeVersionIndex,
                     ordinal: idx,
                     mpvTrackId: idx + 1,
                     plexStream: stream,
@@ -1128,10 +1141,88 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
                     detailBadge: badge,
                     langCode: !stream.languageCode.isEmpty ? stream.languageCode : stream.language,
                     codec: stream.codec,
+                    isVietnameseDub: stream.isVietnameseDub,
+                    requiresVersionSwitch: false,
                     isSelected: idx == selectedAudioOrdinal
                 )
             }
         }
+
+        // Surface unique audio tracks from OTHER media_versions (e.g. merged .ThuyetMinh.VI.mkv on NAS!)
+        if playbackInfo.mediaVersions.count > 1 {
+            var existingSigs = Set<String>()
+            for opt in options {
+                let l = Self.canonicalLang2(opt.langCode)
+                existingSigs.insert("\(l)|\(opt.isVietnameseDub)")
+            }
+
+            var crossVersionOptions: [ResolvedAudioOption] = []
+            for (vIdx, otherVer) in playbackInfo.mediaVersions.enumerated() where vIdx != activeVersionIndex {
+                if otherVer.audioStreams.isEmpty && otherVer.isDubbedVersion {
+                    let sig = "vi|true"
+                    if existingSigs.insert(sig).inserted {
+                        let badge = ["Đổi bản", otherVer.resolution].filter { !$0.isEmpty }.joined(separator: " · ")
+                        crossVersionOptions.append(
+                            ResolvedAudioOption(
+                                id: "altver:\(vIdx):0",
+                                versionIndex: vIdx,
+                                ordinal: 0,
+                                mpvTrackId: nil,
+                                plexStream: nil,
+                                label: "Tiếng Việt (Thuyết minh)",
+                                detailBadge: badge,
+                                langCode: "vie",
+                                codec: otherVer.audioCodec,
+                                isVietnameseDub: true,
+                                requiresVersionSwitch: true,
+                                isSelected: false
+                            )
+                        )
+                    }
+                    continue
+                }
+
+                for (aIdx, stream) in otherVer.audioStreams.enumerated() {
+                    let langRaw = !stream.languageCode.isEmpty ? stream.languageCode : stream.language
+                    let l2 = Self.canonicalLang2(langRaw)
+                    let isDub = stream.isVietnameseDub || (otherVer.isDubbedVersion && stream.isVietnamese)
+                    let sig = "\(l2)|\(isDub)"
+                    guard existingSigs.insert(sig).inserted else { continue }
+
+                    let badge = [
+                        "Đổi bản",
+                        otherVer.resolution,
+                        stream.codec.uppercased(),
+                        stream.channelLabel
+                    ].filter { !$0.isEmpty }.joined(separator: " · ")
+
+                    crossVersionOptions.append(
+                        ResolvedAudioOption(
+                            id: "altver:\(vIdx):\(aIdx)",
+                            versionIndex: vIdx,
+                            ordinal: aIdx,
+                            mpvTrackId: nil,
+                            plexStream: stream,
+                            label: stream.cleanLabel,
+                            detailBadge: badge,
+                            langCode: langRaw,
+                            codec: stream.codec,
+                            isVietnameseDub: isDub,
+                            requiresVersionSwitch: true,
+                            isSelected: false
+                        )
+                    )
+                }
+            }
+
+            // Put Vietnamese dub cross-version tracks right after current tracks (clearly badged)
+            let viFirst = crossVersionOptions.filter { $0.isVietnameseDub }
+            let others = crossVersionOptions.filter { !$0.isVietnameseDub }
+            options.append(contentsOf: viFirst)
+            options.append(contentsOf: others)
+        }
+
+        resolvedAudioTracks = options
 
         // 2. Subtitle Tracks
         let mpvSubs = mpvTracks.filter { $0.type == "sub" }
@@ -1253,50 +1344,76 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     }
 
     private func maybeAutoSelectAudio() {
-        guard !didUserPickAudioManually, !isServerRemuxActive, !resolvedAudioTracks.isEmpty else { return }
+        let currentTracks = resolvedAudioTracks.filter { !$0.requiresVersionSwitch }
+        guard !didUserPickAudioManually, !isServerRemuxActive, !currentTracks.isEmpty else { return }
         let prefs = trackPrefsMemory
         let wantLang = Self.normalizeAscii(prefs.audioLang)
         let wantHint = Self.normalizeAscii(prefs.audioTitleHint)
         let wantCodec = Self.normalizeAscii(prefs.audioCodec)
         let wantOrd = prefs.audioOrdinal
-        guard !wantLang.isEmpty || !wantHint.isEmpty || !wantCodec.isEmpty || wantOrd >= 0 else {
+
+        if !wantLang.isEmpty || !wantHint.isEmpty || !wantCodec.isEmpty || wantOrd >= 0 {
+            let wantDub = Self.isDubHint(wantHint) || Self.canonicalLang2(wantLang) == "vi"
+            var best: ResolvedAudioOption?
+            var bestScore = 0
+
+            for opt in currentTracks {
+                let aLang = Self.normalizeAscii(opt.langCode)
+                let aTitle = Self.normalizeAscii(opt.plexStream?.displayTitle.isEmpty == false ? (opt.plexStream?.displayTitle ?? "") : opt.label)
+                let aCodec = Self.normalizeAscii(opt.codec)
+                let aIsDub = opt.isVietnameseDub || Self.isDubHint(aTitle)
+
+                var sc = 0
+                if !wantHint.isEmpty && aTitle == wantHint { sc += 100 }
+                if wantDub && aIsDub { sc += 70 }
+                if !wantDub && !wantHint.isEmpty && !aIsDub { sc += 15 }
+                if !wantLang.isEmpty && !aLang.isEmpty {
+                    if aLang == wantLang || Self.canonicalLang2(aLang) == Self.canonicalLang2(wantLang) {
+                        sc += 40
+                    }
+                }
+                if !wantCodec.isEmpty && !aCodec.isEmpty && aCodec.contains(wantCodec) { sc += 25 }
+                if wantOrd >= 0 && opt.ordinal == wantOrd { sc += 12 }
+
+                if sc > bestScore {
+                    bestScore = sc
+                    best = opt
+                }
+            }
+
             didUserPickAudioManually = true
+            if let best, bestScore >= 25, let mpvId = best.mpvTrackId {
+                selectedAudioOrdinal = best.ordinal
+                if !best.isSelected {
+                    controller?.setAudioTrack(id: mpvId)
+                }
+            }
             return
         }
 
-        let wantDub = Self.isDubHint(wantHint)
-        var best: ResolvedAudioOption?
-        var bestScore = 0
-
-        for opt in resolvedAudioTracks {
-            let aLang = Self.normalizeAscii(opt.langCode)
-            let aTitle = Self.normalizeAscii(opt.plexStream?.displayTitle.isEmpty == false ? (opt.plexStream?.displayTitle ?? "") : opt.label)
-            let aCodec = Self.normalizeAscii(opt.codec)
-            let aIsDub = Self.isDubHint(aTitle)
-
-            var sc = 0
-            if !wantHint.isEmpty && aTitle == wantHint { sc += 100 }
-            if wantDub && aIsDub { sc += 70 }
-            if !wantDub && !wantHint.isEmpty && !aIsDub { sc += 15 }
-            if !wantLang.isEmpty && !aLang.isEmpty {
-                if aLang == wantLang || (wantLang.count >= 2 && aLang.hasPrefix(String(wantLang.prefix(2)))) {
-                    sc += 40
-                }
-            }
-            if !wantCodec.isEmpty && !aCodec.isEmpty && aCodec.contains(wantCodec) { sc += 25 }
-            if wantOrd >= 0 && opt.ordinal == wantOrd { sc += 12 }
-
-            if sc > bestScore {
-                bestScore = sc
-                best = opt
-            }
-        }
-
+        // No saved per-title pref yet: honor user's preferredAudioLang setting (e.g. "vi,en,ko,zh,ja")
         didUserPickAudioManually = true
-        if let best, bestScore >= 25, let mpvId = best.mpvTrackId {
-            selectedAudioOrdinal = best.ordinal
-            if !best.isSelected {
-                controller?.setAudioTrack(id: mpvId)
+        let prefRaw = Self.preferredAudioLangString(for: playbackInfo)
+        let prefTokens = prefRaw
+            .split(separator: ",")
+            .map { Self.canonicalLang2(String($0)) }
+            .filter { !$0.isEmpty }
+
+        for token in prefTokens {
+            let matches = currentTracks.filter { opt in
+                let l2 = Self.canonicalLang2(opt.langCode)
+                if token == "vi" {
+                    return l2 == "vi" || opt.isVietnameseDub
+                }
+                return l2 == token
+            }
+            if let picked = (token == "vi" ? matches.first(where: { $0.isVietnameseDub }) : matches.first(where: { !$0.isVietnameseDub })) ?? matches.first,
+               let mpvId = picked.mpvTrackId {
+                selectedAudioOrdinal = picked.ordinal
+                if !picked.isSelected {
+                    controller?.setAudioTrack(id: mpvId)
+                }
+                return
             }
         }
     }
@@ -1399,10 +1516,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     // MARK: - User Track Selection + Persistence
 
     func selectAudio(_ option: ResolvedAudioOption) {
-        didUserPickAudioManually = true
-        let changed = option.ordinal != selectedAudioOrdinal
-        selectedAudioOrdinal = option.ordinal
-
         let stream = option.plexStream
         let lang = stream.map { !$0.languageCode.isEmpty ? $0.languageCode : $0.language } ?? option.langCode
         let titleHint = stream.map { !$0.displayTitle.isEmpty ? $0.displayTitle : $0.title } ?? option.label
@@ -1412,6 +1525,35 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         trackPrefsMemory.audioTitleHint = titleHint
         trackPrefsMemory.audioCodec = codec
         trackPrefsMemory.audioOrdinal = option.ordinal
+
+        if option.versionIndex != activeVersionIndex,
+           option.versionIndex >= 0,
+           option.versionIndex < playbackInfo.mediaVersions.count {
+            let savedPos = currentTimeSec
+            activeVersionIndex = option.versionIndex
+            useProxyFallback = false
+            useCompatRemuxFallback = false
+            selectedAudioOrdinal = option.ordinal
+            pendingSubtitleKey = selectedSubtitleKey
+            didPrewarmThumbs = false
+            scrubThumbImage = nil
+            displayedThumbBucket = -1
+
+            persistTrackPrefs([
+                "audio_stream_id": stream?.id ?? "",
+                "audio_lang": lang,
+                "audio_title_hint": titleHint,
+                "audio_codec": codec,
+                "audio_ordinal": option.ordinal
+            ])
+            showPlayerToast("Đang chuyển sang \(option.label)…")
+            startStream(startSeconds: savedPos)
+            return
+        }
+
+        didUserPickAudioManually = true
+        let changed = option.ordinal != selectedAudioOrdinal
+        selectedAudioOrdinal = option.ordinal
 
         persistTrackPrefs([
             "audio_stream_id": stream?.id ?? "",
@@ -1668,7 +1810,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
 
                 let previousMemory = self.trackPrefsMemory
                 self.playbackInfo = newInfo
-                self.activeVersionIndex = 0
                 self.useProxyFallback = false
                 self.useCompatRemuxFallback = false
                 self.selectedAudioOrdinal = 0
@@ -1687,6 +1828,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
                     self.trackPrefsMemory = EffectiveTrackPrefs()
                 }
 
+                self.activeVersionIndex = Self.pickInitialVersionIndex(for: newInfo, memory: self.trackPrefsMemory)
                 self.loadSubtitleOffsetForCurrentMedia()
                 let resumeSec = keepPosition ? savedPos : max(0.0, Double(newInfo.viewOffsetMs) / 1000.0)
                 self.startStream(startSeconds: resumeSec)
@@ -1890,6 +2032,90 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
             guard let self, !Task.isCancelled else { return }
             self.toastMessage = nil
         }
+    }
+
+    private static func preferredAudioLangString(for info: PlaybackInfo) -> String {
+        if let local = UserDefaults.standard.string(forKey: PFPrefsKey.preferredAudioLang),
+           !local.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return local
+        }
+        if let srv = info.playerPrefs?.preferredAudioLang,
+           !srv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return srv
+        }
+        return "vi,en,ko,zh,ja"
+    }
+
+    private static func canonicalLang2(_ raw: String) -> String {
+        let norm = normalizeAscii(raw)
+        if norm.isEmpty { return "" }
+        if norm == "vi" || norm == "vie" || norm == "vn" || norm.hasPrefix("vi-") || norm.hasPrefix("vi_") || norm.contains("viet") { return "vi" }
+        if norm == "en" || norm == "eng" || norm.hasPrefix("en-") || norm.hasPrefix("en_") || norm.contains("english") { return "en" }
+        if norm == "ko" || norm == "kor" || norm.hasPrefix("ko-") || norm.contains("korean") || norm.contains("한국") { return "ko" }
+        if norm == "zh" || norm == "zho" || norm == "chi" || norm == "cmn" || norm.hasPrefix("zh-") || norm.contains("chinese") || norm.contains("中文") { return "zh" }
+        if norm == "ja" || norm == "jpn" || norm.hasPrefix("ja-") || norm.contains("japanese") || norm.contains("日本") { return "ja" }
+        return String(norm.prefix(2))
+    }
+
+    private static func pickInitialVersionIndex(for info: PlaybackInfo, memory: EffectiveTrackPrefs) -> Int {
+        let versions = info.mediaVersions
+        guard versions.count > 1 else { return 0 }
+
+        func bestIndex(among indices: [Int]) -> Int? {
+            indices.max { a, b in
+                let va = versions[a]
+                let vb = versions[b]
+                if va.videoHeightEstimate != vb.videoHeightEstimate {
+                    return va.videoHeightEstimate < vb.videoHeightEstimate
+                }
+                if va.audioStreams.count != vb.audioStreams.count {
+                    return va.audioStreams.count < vb.audioStreams.count
+                }
+                return va.bitrate < vb.bitrate
+            }
+        }
+
+        let dubbedIndices = versions.indices.filter { versions[$0].isDubbedVersion || versions[$0].hasVietnameseAudio }
+
+        // 1. Honor saved per-show / per-movie track preference
+        let wantLang = canonicalLang2(memory.audioLang)
+        let wantHint = normalizeAscii(memory.audioTitleHint)
+        let wantDub = isDubHint(wantHint) || wantLang == "vi"
+
+        if wantDub, let bestDub = bestIndex(among: dubbedIndices) {
+            return bestDub
+        }
+
+        if !wantLang.isEmpty && !wantDub {
+            let matchingIndices = versions.indices.filter { idx in
+                versions[idx].audioStreams.contains { canonicalLang2(!$0.languageCode.isEmpty ? $0.languageCode : $0.language) == wantLang }
+            }
+            if let bestMatch = bestIndex(among: matchingIndices) {
+                return bestMatch
+            }
+        }
+
+        // 2. No saved pref yet: automatically pick merged .ThuyetMinh.VI version when present!
+        if let bestDub = bestIndex(among: dubbedIndices) {
+            let dubVer = versions[bestDub]
+            let v0 = versions[0]
+            let prefFirst = preferredAudioLangString(for: info)
+                .split(separator: ",")
+                .first
+                .map { canonicalLang2(String($0)) } ?? "vi"
+
+            if prefFirst == "vi" && dubVer.videoHeightEstimate >= min(1080, v0.videoHeightEstimate) {
+                return bestDub
+            }
+            // Even when original audio is preferred first, if the dubbed file has >= same resolution
+            // AND preserves both Vietnamese dub + original audio, pick it so both tracks switch instantaneously!
+            if dubVer.videoHeightEstimate >= v0.videoHeightEstimate
+                && dubVer.audioStreams.count >= max(2, v0.audioStreams.count) {
+                return bestDub
+            }
+        }
+
+        return 0
     }
 
     private static func normalizeAscii(_ raw: String) -> String {

@@ -253,9 +253,12 @@ struct MediaCardView: View {
 struct MediaRowView: View {
     let row: FeedRow
     var hint: String? = nil
+    var focusFirstToken: Int? = nil
     var onDismiss: ((MediaCardItem) -> Void)? = nil
     var onPlayDirect: ((MediaCardItem) -> Void)? = nil
     let onSelect: (MediaCardItem) -> Void
+
+    @FocusState private var focusedCardId: String?
 
     private var isWideRow: Bool {
         row.isContinue == true
@@ -313,6 +316,7 @@ struct MediaRowView: View {
                             onPlayDirect: onPlayDirect,
                             onSelect: onSelect
                         )
+                        .focused($focusedCardId, equals: item.id)
                     }
                 }
                 .padding(.horizontal, 56)
@@ -320,5 +324,18 @@ struct MediaRowView: View {
             }
         }
         .focusSection()
+        .onAppear {
+            if focusFirstToken != nil, let firstId = row.items.first?.id {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    focusedCardId = firstId
+                }
+            }
+        }
+        .onChange(of: focusFirstToken) { _, newToken in
+            guard newToken != nil, let firstId = row.items.first?.id else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                focusedCardId = firstId
+            }
+        }
     }
 }

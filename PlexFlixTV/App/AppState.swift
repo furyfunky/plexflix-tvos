@@ -21,6 +21,7 @@ final class AppState: ObservableObject {
     @Published var activeSection: AppSection = .forYou
     @Published var availFilter: AvailFilter = .all
     @Published var sidebarExpanded: Bool = false
+    @Published var contentFocusToken: Int = 0
 
     // Feed State + SWR Cache
     @Published var feed: HomeFeedResponse? = nil
@@ -123,15 +124,22 @@ final class AppState: ObservableObject {
 
     // MARK: - Navigation & Feed Loading
 
+    func requestContentFocus() {
+        sidebarExpanded = false
+        contentFocusToken &+= 1
+    }
+
     func selectSection(_ section: AppSection) {
         sidebarExpanded = false
         if section == activeSection {
+            requestContentFocus()
             if section.isFeedTab {
                 Task { await loadCurrentFeed(force: true) }
             }
             return
         }
         activeSection = section
+        requestContentFocus()
         if section.isFeedTab {
             Task { await loadCurrentFeed(force: false) }
         } else if section == .watchlist {
@@ -259,6 +267,9 @@ final class AppState: ObservableObject {
     func handlePlaybackClosed() {
         lastPlayerClosedAt = Date()
         activePlayback = nil
+        if selectedDetailItem == nil {
+            requestContentFocus()
+        }
         invalidateFeeds()
         Task {
             await loadCurrentFeed(force: true)

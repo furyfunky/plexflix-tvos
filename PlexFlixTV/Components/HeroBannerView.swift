@@ -5,11 +5,13 @@ import SwiftUI
 struct HeroBannerView: View {
     let items: [MediaCardItem]
     var compact: Bool = false
+    var focusRequestToken: Int = 0
     let onPlay: (MediaCardItem) -> Void
     let onDetail: (MediaCardItem) -> Void
     let onToggleWatchlist: (MediaCardItem) -> Void
 
     @State private var currentIndex: Int = 0
+    @State private var didClaimInitialFocus: Bool = false
     @FocusState private var heroFocusTarget: HeroFocusTarget?
 
     private enum HeroFocusTarget: Hashable {
@@ -71,6 +73,15 @@ struct HeroBannerView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: heroHeight, alignment: .bottomLeading)
+            .onAppear {
+                if !didClaimInitialFocus {
+                    didClaimInitialFocus = true
+                    focusPrimaryHeroAction()
+                }
+            }
+            .onChange(of: focusRequestToken) { _, _ in
+                focusPrimaryHeroAction()
+            }
             .onChange(of: items.map(\.id)) { _, _ in
                 currentIndex = 0
             }
@@ -386,6 +397,13 @@ struct HeroBannerView: View {
         .focusSection()
     }
 
+    private func focusPrimaryHeroAction() {
+        let target: HeroFocusTarget = (currentItem?.availability.available == true) ? .primary : .watchlist
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            heroFocusTarget = target
+        }
+    }
+
     private func stepHero(by delta: Int) {
         guard items.count > 1 else { return }
         withAnimation(.easeInOut(duration: 0.45)) {
@@ -430,6 +448,7 @@ private struct HeroPagerArrowButtonBody: View {
                     )
             )
             .scaleEffect(configuration.isPressed ? 0.94 : (isFocused ? 1.12 : 1.0))
+            .contentShape(Circle())
             .shadow(color: isFocused ? Color.white.opacity(0.35) : .clear, radius: 10)
             .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isFocused)
     }

@@ -4,6 +4,7 @@ import SwiftUI
 
 struct HomeFeedView: View {
     @EnvironmentObject var appState: AppState
+    @FocusState private var emptyResetFocused: Bool
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -20,6 +21,7 @@ struct HomeFeedView: View {
                             HeroBannerView(
                                 items: feed.hero,
                                 compact: false,
+                                focusRequestToken: appState.contentFocusToken,
                                 onPlay: { item in
                                     appState.playPrimarySource(of: item)
                                 },
@@ -36,11 +38,12 @@ struct HomeFeedView: View {
 
                         if !nonEmptyRows.isEmpty {
                             LazyVStack(alignment: .leading, spacing: 26) {
-                                ForEach(nonEmptyRows) { row in
+                                ForEach(Array(nonEmptyRows.enumerated()), id: \.element.id) { idx, row in
                                     let isDismissible = (row.id == "for_you" || row.id == "for_you_movies")
                                     MediaRowView(
                                         row: row,
                                         hint: isDismissible ? "Giữ OK để đổi phim khác" : nil,
+                                        focusFirstToken: (feed.hero.isEmpty && idx == 0) ? appState.contentFocusToken : nil,
                                         onDismiss: isDismissible ? { item in
                                             Task {
                                                 await appState.dismissRecommendation(item)
@@ -64,6 +67,16 @@ struct HomeFeedView: View {
             .padding(.bottom, 80)
         }
         .background(PFTheme.bg.ignoresSafeArea())
+        .onChange(of: appState.contentFocusToken) { _, _ in
+            if let feed = appState.feed {
+                let nonEmptyRows = feed.rows.filter { !$0.items.isEmpty }
+                if feed.hero.isEmpty && nonEmptyRows.isEmpty {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                        emptyResetFocused = true
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Friendly Empty State
@@ -95,6 +108,7 @@ struct HomeFeedView: View {
                     }
                 }
                 .buttonStyle(CinemaPrimaryButtonStyle())
+                .focused($emptyResetFocused)
 
                 Button {
                     Task {
@@ -122,9 +136,16 @@ struct HomeFeedView: View {
 
 private struct HomeFeedSkeletonView: View {
     @State private var pulse: Bool = false
+    @FocusState private var skeletonAnchorFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
+            // Focus anchor keeps tvOS focus inside main content while loading so sidebar never auto-opens
+            Color.clear
+                .frame(width: 1, height: 1)
+                .focusable(true)
+                .focused($skeletonAnchorFocused)
+
             // Hero skeleton
             ZStack(alignment: .bottomLeading) {
                 LinearGradient(
@@ -195,6 +216,7 @@ private struct HomeFeedSkeletonView: View {
             }
         }
         .onAppear {
+            skeletonAnchorFocused = true
             withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
                 pulse = true
             }

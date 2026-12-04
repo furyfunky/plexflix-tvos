@@ -1,11 +1,213 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Invisible Focus Capture Button Style (tvOS Siri Remote Canvas)
+// MARK: - Native UIKit Siri Remote Capture Bridge (Clickpad Arrows + Hold-Seek + Touchpad Swipes)
 
-private struct CinemaHiddenCaptureButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+private enum PFRemoteDirection {
+    case left, right, up, down
+}
+
+private final class PFRemoteFocusableView: UIView {
+    var captureEnabled: Bool = true
+    override var canBecomeFocused: Bool { captureEnabled }
+}
+
+private final class PFPlayerRemoteCaptureController: UIViewController {
+    var isCaptureActive: Bool = true {
+        didSet {
+            captureView.captureEnabled = isCaptureActive
+            captureView.isUserInteractionEnabled = isCaptureActive
+            if !isCaptureActive {
+                stopRepeatTimer()
+            } else if oldValue != isCaptureActive {
+                requestFocusNow()
+            }
+        }
+    }
+
+    var onDirection: ((PFRemoteDirection) -> Void)?
+    var onSelect: (() -> Void)?
+
+    private let captureView = PFRemoteFocusableView()
+    private var lastPressDate: Date = .distantPast
+    private var repeatDelayWorkItem: DispatchWorkItem?
+    private var repeatTimer: Timer?
+    private var heldDirection: PFRemoteDirection?
+
+    override var preferredFocusEnvironments: [UIFocusEnvironment] {
+        isCaptureActive ? [captureView] : []
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        captureView.backgroundColor = .clear
+        captureView.frame = view.bounds
+        captureView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        captureView.captureEnabled = isCaptureActive
+        captureView.isUserInteractionEnabled = isCaptureActive
+        view.addSubview(captureView)
+
+        let directions: [UISwipeGestureRecognizer.Direction] = [.left, .right, .up, .down]
+        for dir in directions {
+            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
+            swipe.direction = dir
+            captureView.addGestureRecognizer(swipe)
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if isCaptureActive {
+            requestFocusNow()
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopRepeatTimer()
+    }
+
+    var isCaptureFocused: Bool {
+        captureView.isFocused
+    }
+
+    func requestFocusNow() {
+        guard isCaptureActive else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isCaptureActive else { return }
+            self.setNeedsFocusUpdate()
+            self.updateFocusIfNeeded()
+        }
+    }
+
+    @objc private func handleSwipe(_ gesture: UISwipeGestureRecognizer) {
+        guard isCaptureActive, gesture.state == .ended else { return }
+        // Prevent duplicate dispatch if a physical clickpad press fired within 140ms
+        if Date().timeIntervalSince(lastPressDate) < 0.14 { return }
+        switch gesture.direction {
+        case .left: onDirection?(.left)
+        case .right: onDirection?(.right)
+        case .up: onDirection?(.up)
+        case .down: onDirection?(.down)
+        default: break
+        }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard isCaptureActive else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+
+        var handled = false
+        for press in presses {
+            switch press.type {
+            case .leftArrow:
+                lastPressDate = Date()
+                onDirection?(.left)
+                startHorizontalHoldRepeat(.left)
+                handled = true
+            case .rightArrow:
+                lastPressDate = Date()
+                onDirection?(.right)
+                startHorizontalHoldRepeat(.right)
+                handled = true
+            case .upArrow:
+                lastPressDate = Date()
+                onDirection?(.up)
+                handled = true
+            case .downArrow:
+                lastPressDate = Date()
+                onDirection?(.down)
+                handled = true
+            case .select:
+                lastPressDate = Date()
+                onSelect?()
+                handled = true
+            default:
+                break
+            }
+        }
+
+        if !handled {
+            super.pressesBegan(presses, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var handled = false
+        for press in presses {
+            switch press.type {
+            case .leftArrow, .rightArrow:
+                stopRepeatTimer()
+                handled = isCaptureActive
+            case .upArrow, .downArrow, .select:
+                handled = isCaptureActive
+            default:
+                break
+            }
+        }
+        if !handled {
+            super.pressesEnded(presses, with: event)
+        }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        stopRepeatTimer()
+        super.pressesCancelled(presses, with: event)
+    }
+
+    private func startHorizontalHoldRepeat(_ direction: PFRemoteDirection) {
+        stopRepeatTimer()
+        heldDirection = direction
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isCaptureActive, self.heldDirection == direction else { return }
+            self.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isCaptureActive, self.heldDirection == direction else {
+                        self?.stopRepeatTimer()
+                        return
+                    }
+                    self.lastPressDate = Date()
+                    self.onDirection?(direction)
+                }
+            }
+        }
+        repeatDelayWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
+    }
+
+    private func stopRepeatTimer() {
+        heldDirection = nil
+        repeatDelayWorkItem?.cancel()
+        repeatDelayWorkItem = nil
+        repeatTimer?.invalidate()
+        repeatTimer = nil
+    }
+}
+
+private struct PFPlayerRemoteCaptureView: UIViewControllerRepresentable {
+    let isCaptureActive: Bool
+    let onDirection: (PFRemoteDirection) -> Void
+    let onSelect: () -> Void
+
+    func makeUIViewController(context: Context) -> PFPlayerRemoteCaptureController {
+        let vc = PFPlayerRemoteCaptureController()
+        vc.isCaptureActive = isCaptureActive
+        vc.onDirection = onDirection
+        vc.onSelect = onSelect
+        return vc
+    }
+
+    func updateUIViewController(_ vc: PFPlayerRemoteCaptureController, context: Context) {
+        vc.onDirection = onDirection
+        vc.onSelect = onSelect
+        if vc.isCaptureActive != isCaptureActive {
+            vc.isCaptureActive = isCaptureActive
+        } else if isCaptureActive && !vc.isCaptureFocused {
+            vc.requestFocusNow()
+        }
     }
 }
 
@@ -20,6 +222,7 @@ struct PlayerScreenView: View {
 
     private enum PlayerFocusTarget: Hashable {
         case videoCanvas
+        case dismissMenuUp
         case playPauseBtn
         case subBtn
         case audioBtn
@@ -53,22 +256,20 @@ struct PlayerScreenView: View {
             MPVMetalPlayerView(coordinator: vm)
                 .ignoresSafeArea()
 
-            // Invisible Siri Remote Focus Capture Surface (ONLY when menus/sheets/cards are closed)
-            if isCanvasCaptureActive {
-                Button {
+            // Native UIKit Siri Remote Capture Surface (handles BOTH physical clickpad arrows AND touchpad swipes!)
+            PFPlayerRemoteCaptureView(
+                isCaptureActive: isCanvasCaptureActive,
+                onDirection: { dir in
+                    handleCanvasDirection(dir)
+                },
+                onSelect: {
                     handleCanvasSelect()
-                } label: {
-                    Color.clear
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(CinemaHiddenCaptureButtonStyle())
-                .focused($focusTarget, equals: .videoCanvas)
-                .onMoveCommand { direction in
-                    handleCanvasMove(direction)
-                }
-                .zIndex(1)
-            }
+            )
+            .ignoresSafeArea()
+            .focused($focusTarget, equals: .videoCanvas)
+            .allowsHitTesting(isCanvasCaptureActive)
+            .zIndex(1)
 
             // Subtle bottom-weighted backdrop ONLY when Layer 3 Control Menu is explicitly open
             if vm.showControlMenu && !vm.showSubtitleStyleOverlay {
@@ -269,7 +470,28 @@ struct PlayerScreenView: View {
                 }
             }
         }
-        .onChange(of: focusTarget) { _, newTarget in
+        .onChange(of: focusTarget) { oldTarget, newTarget in
+            if newTarget == .dismissMenuUp && vm.showControlMenu && vm.activeSheet == nil {
+                let cameFromMenuBar: Bool = {
+                    switch oldTarget {
+                    case .playPauseBtn, .subBtn, .audioBtn, .episodesBtn, .optionsBtn:
+                        return true
+                    default:
+                        return false
+                    }
+                }()
+                if cameFromMenuBar {
+                    vm.closeControlMenu()
+                    DispatchQueue.main.async {
+                        focusTarget = .videoCanvas
+                    }
+                } else {
+                    DispatchQueue.main.async {
+                        focusTarget = lastMenuFocus
+                    }
+                }
+                return
+            }
             if vm.showControlMenu && vm.activeSheet == nil {
                 switch newTarget {
                 case .playPauseBtn, .subBtn, .audioBtn, .episodesBtn, .optionsBtn:
@@ -304,7 +526,7 @@ struct PlayerScreenView: View {
         vm.togglePlayPause()
     }
 
-    private func handleCanvasMove(_ direction: MoveCommandDirection) {
+    private func handleCanvasDirection(_ direction: PFRemoteDirection) {
         switch direction {
         case .left:
             vm.handleHorizontalSeek(forward: false)
@@ -314,8 +536,6 @@ struct PlayerScreenView: View {
             vm.openControlMenu()
         case .up:
             vm.flashTopBanner(durationSec: 2.5)
-        @unknown default:
-            break
         }
     }
 
@@ -427,6 +647,13 @@ struct PlayerScreenView: View {
             modeColor = PFTheme.green
         }
 
+        let syncModeStr = vm.stats.videoSync.isEmpty ? (vm.displayMode == .autoMatch ? "audio" : "display-resample") : vm.stats.videoSync
+        let dispHz = vm.stats.displayFps > 1.0 ? vm.stats.displayFps : 60.0
+        let interpStr = vm.stats.interpolation
+            ? "GPU \(vm.stats.tscale.isEmpty ? "oversample" : vm.stats.tscale) ON"
+            : "OFF"
+        let motionLine = String(format: "Motion: %@ · Interp: %@ @ %.2fHz (Mistimed: %d)", syncModeStr, interpStr, dispHz, vm.stats.mistimedFrames)
+
         return VStack(alignment: .leading, spacing: 6) {
             Text(modeHeader)
                 .foregroundColor(modeColor)
@@ -434,6 +661,8 @@ struct PlayerScreenView: View {
             Text("Display: \(vm.displayMode.shortLabel) | Server: \(vm.playbackInfo.serverName) (\(container))")
             Text("Video Decoder: \(hwdecStr)")
             Text(String(format: "Video: %@ · %dx%d @ %.2ffps (%@)%@", vCodec, width, height, fps, hdrText, bitrateStr))
+            Text(motionLine)
+                .foregroundColor(vm.stats.interpolation ? PFTheme.gold : PFTheme.textPrimary.opacity(0.95))
             Text("Audio: \(aCodec) · \(aCh)ch · \(aSr) (LPCM)")
             Text(String(format: "Buffer: %.1fs | BackBuf: 48MiB | Dropped: %d", vm.stats.cacheSeconds, vm.stats.droppedFrames))
             Text("Sub: \(vm.subtitleStyleSummary) | Plex Sync: \(vm.lastSyncLabel)")
@@ -606,6 +835,14 @@ struct PlayerScreenView: View {
 
             // Layer 3: Clean Frosted Cinema Control Menu (4–5 buttons, ONLY on explicit Down)
             if vm.showControlMenu {
+                // Invisible top focus strip: pressing Up from any Control Menu button cleanly closes the menu
+                // without attaching .onMoveCommand to the HStack (so Left/Right clickpad presses stay 100% native!)
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 1)
+                    .focusable(vm.activeSheet == nil)
+                    .focused($focusTarget, equals: .dismissMenuUp)
+
                 HStack(spacing: 22) {
                     Button {
                         vm.togglePlayPause()
@@ -658,13 +895,6 @@ struct PlayerScreenView: View {
                     .focused($focusTarget, equals: .optionsBtn)
                 }
                 .focusSection()
-                .onMoveCommand { direction in
-                    if direction == .up {
-                        vm.closeControlMenu()
-                    } else {
-                        vm.scheduleControlMenuAutoHide()
-                    }
-                }
                 .padding(.top, 8)
                 .padding(.bottom, 42)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -1080,13 +1310,37 @@ private struct AudioPickerOverlay: View {
                                 onClose()
                             } label: {
                                 HStack(spacing: 14) {
-                                    Image(systemName: track.isSelected ? "checkmark.circle.fill" : "speaker.wave.2")
-                                        .font(.system(size: 24))
-                                        .foregroundColor(track.isSelected ? PFTheme.green : PFTheme.textMuted)
-                                    Text(track.label)
-                                        .font(.system(size: 23, weight: track.isSelected ? .bold : .semibold))
-                                        .lineLimit(2)
+                                    Image(
+                                        systemName: track.isSelected
+                                            ? "checkmark.circle.fill"
+                                            : (track.isVietnameseDub ? "mic.fill" : "speaker.wave.2")
+                                    )
+                                    .font(.system(size: 24))
+                                    .foregroundColor(
+                                        track.isSelected
+                                            ? PFTheme.green
+                                            : (track.isVietnameseDub ? PFTheme.dub : PFTheme.textMuted)
+                                    )
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(track.label)
+                                            .font(.system(size: 23, weight: track.isSelected || track.isVietnameseDub ? .bold : .semibold))
+                                            .lineLimit(2)
+                                        if track.requiresVersionSwitch {
+                                            Text("Tự chuyển sang bản có luồng âm thanh này (giữ nguyên mốc đang xem)")
+                                                .font(.system(size: 16, weight: .medium))
+                                                .opacity(0.75)
+                                                .lineLimit(1)
+                                        }
+                                    }
                                     Spacer()
+                                    if track.isVietnameseDub {
+                                        Text("Thuyết minh")
+                                            .font(.system(size: 16, weight: .heavy))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 5)
+                                            .background(PFTheme.dub.opacity(0.45), in: Capsule())
+                                    }
                                     if !track.detailBadge.isEmpty {
                                         Text(track.detailBadge)
                                             .font(.system(size: 17, weight: .bold))
@@ -1370,11 +1624,20 @@ private struct OptionsPickerOverlay: View {
                                     vm.switchVersion(to: idx)
                                 } label: {
                                     HStack(spacing: 14) {
-                                        Image(systemName: isCurrent ? "checkmark.circle.fill" : "film")
-                                            .foregroundColor(isCurrent ? PFTheme.green : PFTheme.textMuted)
-                                        Text(ver.label.isEmpty ? "\(ver.resolution) · \(ver.videoCodec.uppercased())" : ver.label)
-                                            .font(.system(size: 22, weight: isCurrent ? .bold : .semibold))
-                                            .lineLimit(1)
+                                        Image(systemName: isCurrent ? "checkmark.circle.fill" : (ver.isDubbedVersion ? "mic.fill" : "film"))
+                                            .foregroundColor(isCurrent ? PFTheme.green : (ver.isDubbedVersion ? PFTheme.dub : PFTheme.textMuted))
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(ver.enrichedLabel)
+                                                .font(.system(size: 22, weight: isCurrent || ver.isDubbedVersion ? .bold : .semibold))
+                                                .lineLimit(1)
+                                            let detailParts = [ver.audioLanguagesSummary, ver.fileName].filter { !$0.isEmpty }
+                                            if !detailParts.isEmpty {
+                                                Text(detailParts.joined(separator: " · "))
+                                                    .font(.system(size: 16, weight: .medium))
+                                                    .opacity(0.76)
+                                                    .lineLimit(1)
+                                            }
+                                        }
                                         Spacer()
                                         Text("\(ver.container.uppercased()) · \(PFFormat.bytes(ver.sizeBytes))")
                                             .font(.system(size: 18, weight: .semibold))

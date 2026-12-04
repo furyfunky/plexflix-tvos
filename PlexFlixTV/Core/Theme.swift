@@ -119,6 +119,7 @@ private struct CinemaPrimaryButtonBody: View {
                     .strokeBorder(isFocused ? Color.white : Color.white.opacity(0.14), lineWidth: isFocused ? 3.5 : 1)
             )
             .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.07 : 1.0))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .shadow(color: isFocused ? fill.opacity(0.65) : Color.black.opacity(0.45), radius: isFocused ? 22 : 10, y: isFocused ? 10 : 4)
             .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isFocused)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
@@ -184,6 +185,7 @@ private struct CinemaGlassButtonBody: View {
                     )
             )
             .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .shadow(color: isFocused ? Color.white.opacity(0.28) : Color.black.opacity(0.35), radius: isFocused ? 18 : 8, y: isFocused ? 8 : 3)
             .animation(.spring(response: 0.24, dampingFraction: 0.8), value: isFocused)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
@@ -234,6 +236,7 @@ private struct CinemaChipButtonBody: View {
                     )
             )
             .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.07 : 1.0))
+            .contentShape(Capsule(style: .continuous))
             .shadow(color: isFocused ? PFTheme.accent.opacity(0.45) : .clear, radius: 14, y: 5)
             .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
     }
@@ -265,6 +268,7 @@ private struct CinemaCardButtonBody: View {
                     .strokeBorder(isFocused ? Color.white : Color.clear, lineWidth: isFocused ? 4 : 0)
             )
             .scaleEffect(configuration.isPressed ? 0.97 : (isFocused ? focusScale : 1.0))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .shadow(
                 color: isFocused ? PFTheme.accent.opacity(0.50) : Color.black.opacity(0.42),
                 radius: isFocused ? 24 : 10,
@@ -312,6 +316,7 @@ private struct CinemaPlayerPillButtonBody: View {
                     .strokeBorder(isFocused ? Color.white : Color.white.opacity(0.22), lineWidth: isFocused ? 3.5 : 1.2)
             )
             .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.08 : 1.0))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .shadow(color: isFocused ? PFTheme.accent.opacity(0.65) : Color.black.opacity(0.45), radius: isFocused ? 20 : 8, y: 6)
             .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isFocused)
     }
@@ -369,6 +374,7 @@ private struct CinemaToggleBody: View {
                     .strokeBorder(isFocused ? Color.white : Color.white.opacity(0.14), lineWidth: isFocused ? 3 : 1)
             )
             .scaleEffect(isFocused ? 1.03 : 1.0)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .shadow(color: isFocused ? Color.white.opacity(0.25) : .clear, radius: 14, y: 5)
             .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
         }

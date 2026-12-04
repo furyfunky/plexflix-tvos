@@ -4,14 +4,15 @@ import SwiftUI
 
 struct SideRailView: View {
     @EnvironmentObject var appState: AppState
+    var onExitToContent: () -> Void = {}
     @FocusState private var focusedSection: AppSection?
 
     private var isExpanded: Bool {
-        focusedSection != nil
+        focusedSection != nil && appState.selectedDetailItem == nil && appState.activePlayback == nil
     }
 
     private var railWidth: CGFloat {
-        isExpanded ? 300 : 92
+        isExpanded ? 276 : 92
     }
 
     private func isSectionActive(_ section: AppSection) -> Bool {
@@ -85,9 +86,21 @@ struct SideRailView: View {
             x: isExpanded ? 14 : 4,
             y: 0
         )
-        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: isExpanded)
+        .animation(.easeOut(duration: 0.22), value: isExpanded)
         .onChange(of: focusedSection) { _, newValue in
             appState.sidebarExpanded = (newValue != nil)
+        }
+        .onChange(of: appState.contentFocusToken) { _, _ in
+            if focusedSection != nil {
+                focusedSection = nil
+            }
+            appState.sidebarExpanded = false
+        }
+        .onExitCommand {
+            if focusedSection != nil {
+                focusedSection = nil
+                onExitToContent()
+            }
         }
         .focusSection()
     }
@@ -337,6 +350,7 @@ private struct RailItemButtonBody: View {
                     )
             )
             .scaleEffect(configuration.isPressed ? 0.97 : (isFocused ? 1.04 : 1.0))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .shadow(
                 color: isFocused ? Color.white.opacity(0.26) : .clear,
                 radius: 14,

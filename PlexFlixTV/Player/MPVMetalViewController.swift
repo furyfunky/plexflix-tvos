@@ -39,6 +39,11 @@ struct MPVPlaybackStats: Equatable {
     var width: Int = 0
     var height: Int = 0
     var fps: Double = 0
+    var displayFps: Double = 0
+    var videoSync: String = ""
+    var interpolation: Bool = false
+    var tscale: String = ""
+    var mistimedFrames: Int = 0
     var hwdec: String = ""
     var colorTrc: String = ""
     var audioCodec: String = ""
@@ -120,7 +125,8 @@ private final class MPVCoreEngine: @unchecked Sendable {
 
     // MARK: - Setup
 
-    func setup(layerAddress: Int64, owner: MPVMetalViewController) {
+    func setup(layerAddress: Int64, initialDisplayHz: Double, owner: MPVMetalViewController) {
+        let clampedHz = (initialDisplayHz >= 23.0 && initialDisplayHz <= 125.0) ? initialDisplayHz : 60.0
         mpvQueue.sync {
             guard !self.isShuttingDown, self.mpv == nil else { return }
             self.owner = owner
@@ -141,6 +147,14 @@ private final class MPVCoreEngine: @unchecked Sendable {
             self.setOption(handle, "hwdec-codecs", "all")
             self.setOption(handle, "video-rotate", "no")
             self.setOption(handle, "target-colorspace-hint", "yes")
+
+            // Smooth 60Hz Apple TV 4K pacing: triple-buffered Metal swapchain + display-resample + oversample GPU interpolation
+            self.setOption(handle, "swapchain-depth", "3")
+            self.setOption(handle, "display-fps-override", String(format: "%.3f", clampedHz))
+            self.setOption(handle, "video-sync", "display-resample")
+            self.setOption(handle, "video-sync-max-video-change", "5")
+            self.setOption(handle, "interpolation", "yes")
+            self.setOption(handle, "tscale", "oversample")
 
             // Network, LAN self-signed TLS & 4K REMUX RAM buffer
             self.setOption(handle, "tls-verify", "no")
@@ -478,6 +492,35 @@ private final class MPVCoreEngine: @unchecked Sendable {
         }
     }
 
+    func applyMotionProfile(mode: PlaybackDisplayMode, displayHz: Double) {
+        let clampedHz = (displayHz >= 23.0 && displayHz <= 125.0) ? displayHz : 60.0
+        mpvQueue.async { [weak self] in
+            guard let self, !self.isShuttingDown, let handle = self.mpv else { return }
+            switch mode {
+            case .lock60Hz:
+                // Smooth judder-free 23.976/24/25fps playback at fixed 60Hz on Apple Silicon Metal GPU
+                self.setPropertyString(handle, "display-fps-override", String(format: "%.3f", clampedHz))
+                self.setPropertyString(handle, "video-sync", "display-resample")
+                self.setPropertyString(handle, "video-sync-max-video-change", "5")
+                self.setPropertyString(handle, "tscale", "oversample")
+                self.setPropertyFlag(handle, "interpolation", true)
+
+            case .autoMatch:
+                // Native 1:1 HDMI cadence via AVDisplayManager: zero resampling, zero interpolation
+                self.setPropertyFlag(handle, "interpolation", false)
+                self.setPropertyString(handle, "video-sync", "audio")
+                self.setPropertyString(handle, "display-fps-override", "0")
+
+            case .smooth60fps:
+                // Server VAAPI already outputs 60fps: lock display clock without double interpolation
+                self.setPropertyString(handle, "display-fps-override", String(format: "%.3f", clampedHz))
+                self.setPropertyString(handle, "video-sync", "display-resample")
+                self.setPropertyString(handle, "video-sync-max-video-change", "5")
+                self.setPropertyFlag(handle, "interpolation", false)
+            }
+        }
+    }
+
     func queryStats() -> MPVPlaybackStats {
         let read: () -> MPVPlaybackStats = {
             guard !self.isShuttingDown, let handle = self.mpv else {
@@ -490,6 +533,11 @@ private final class MPVCoreEngine: @unchecked Sendable {
             let estFps = self.getPropertyDouble(handle, "estimated-vf-fps") ?? 0
             let containerFps = self.getPropertyDouble(handle, "container-fps") ?? 0
             stats.fps = estFps > 1.0 ? estFps : containerFps
+            stats.displayFps = self.getPropertyDouble(handle, "display-fps") ?? 0
+            stats.videoSync = self.getPropertyString(handle, "video-sync") ?? ""
+            stats.interpolation = self.getPropertyFlag(handle, "interpolation") ?? false
+            stats.tscale = self.getPropertyString(handle, "tscale") ?? ""
+            stats.mistimedFrames = Int(self.getPropertyInt64(handle, "mistimed-frame-count") ?? 0)
             stats.hwdec = self.getPropertyString(handle, "hwdec-current") ?? "videotoolbox"
             stats.colorTrc = self.getPropertyString(handle, "video-params/gamma") ?? ""
             stats.audioCodec = self.getPropertyString(handle, "audio-codec-name") ?? ""
@@ -607,6 +655,12 @@ private final class MPVCoreEngine: @unchecked Sendable {
         return status >= 0 && val.isFinite ? val : nil
     }
 
+    private func getPropertyFlag(_ handle: OpaquePointer, _ name: String) -> Bool? {
+        var val: Int32 = 0
+        let status = mpv_get_property(handle, name, MPV_FORMAT_FLAG, &val)
+        return status >= 0 ? (val != 0) : nil
+    }
+
     @discardableResult
     private func runCommand(_ handle: OpaquePointer, _ args: [String]) -> Int32 {
         var cArgs: [UnsafePointer<CChar>?] = args.map { str in
@@ -634,6 +688,22 @@ private final class MPVCoreEngine: @unchecked Sendable {
     }
 }
 
+// MARK: - Weak CADisplayLink Proxy (Exact HDMI Refresh Rate Calibration: 59.94Hz vs 60.00Hz vs 50Hz)
+
+private final class PFDisplayLinkProxy: NSObject {
+    weak var target: MPVMetalViewController?
+
+    init(target: MPVMetalViewController) {
+        self.target = target
+    }
+
+    @objc func handleTick(_ link: CADisplayLink) {
+        MainActor.assumeIsolated {
+            target?.handleDisplayCalibrationTick(link)
+        }
+    }
+}
+
 // MARK: - MPV Metal View Controller (Pure @MainActor UIKit + MetalLayer + AVDisplayManager)
 
 final class MPVMetalViewController: UIViewController {
@@ -643,6 +713,10 @@ final class MPVMetalViewController: UIViewController {
     private let engine = MPVCoreEngine()
     private var didSetupMPV = false
     private var pendingDisplayCriteria: (mode: PlaybackDisplayMode, fps: Double, isHDR: Bool)?
+    private var measuredDisplayHz: Double = Double(max(50, UIScreen.main.maximumFramesPerSecond))
+    private var calibrationLink: CADisplayLink?
+    private var calibrationIntervals: [CFTimeInterval] = []
+    private var lastCalibrationTimestamp: CFTimeInterval = 0
 
     // MARK: - Lifecycle
 
@@ -675,6 +749,7 @@ final class MPVMetalViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         UIApplication.shared.isIdleTimerDisabled = true
+        startDisplayHzCalibration()
         if let pending = pendingDisplayCriteria {
             applyDisplayCriteriaOnMain(mode: pending.mode, fps: pending.fps, isHDR: pending.isHDR)
         }
@@ -682,6 +757,7 @@ final class MPVMetalViewController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        stopDisplayHzCalibration()
         UIApplication.shared.isIdleTimerDisabled = false
         resetDisplayCriteriaOnMain()
     }
@@ -717,8 +793,60 @@ final class MPVMetalViewController: UIViewController {
     private func setupMPVIfNeeded() {
         guard !didSetupMPV else { return }
         didSetupMPV = true
+        let initialHz = Double(max(50, view.window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond))
+        measuredDisplayHz = initialHz
         let layerAddress = Int64(Int(bitPattern: Unmanaged.passUnretained(metalLayer).toOpaque()))
-        engine.setup(layerAddress: layerAddress, owner: self)
+        engine.setup(layerAddress: layerAddress, initialDisplayHz: initialHz, owner: self)
+    }
+
+    private func startDisplayHzCalibration() {
+        stopDisplayHzCalibration()
+        calibrationIntervals = []
+        lastCalibrationTimestamp = 0
+        let proxy = PFDisplayLinkProxy(target: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(PFDisplayLinkProxy.handleTick(_:)))
+        link.add(to: .main, forMode: .common)
+        calibrationLink = link
+    }
+
+    private func stopDisplayHzCalibration() {
+        calibrationLink?.invalidate()
+        calibrationLink = nil
+    }
+
+    fileprivate func handleDisplayCalibrationTick(_ link: CADisplayLink) {
+        let dt: CFTimeInterval
+        if link.targetTimestamp > link.timestamp && (link.targetTimestamp - link.timestamp) > 0.005 {
+            dt = link.targetTimestamp - link.timestamp
+        } else if lastCalibrationTimestamp > 0 {
+            dt = link.timestamp - lastCalibrationTimestamp
+        } else {
+            dt = 0
+        }
+        lastCalibrationTimestamp = link.timestamp
+
+        if dt > 0.007 && dt < 0.05 {
+            calibrationIntervals.append(dt)
+        }
+        guard calibrationIntervals.count >= 12 else { return }
+
+        stopDisplayHzCalibration()
+        let sorted = calibrationIntervals.sorted()
+        let medianDt = sorted[sorted.count / 2]
+        let rawHz = 1.0 / medianDt
+        measuredDisplayHz = Self.snapToStandardHDMIHz(rawHz)
+
+        let activeMode = pendingDisplayCriteria?.mode ?? .lock60Hz
+        engine.applyMotionProfile(mode: activeMode, displayHz: measuredDisplayHz)
+    }
+
+    private static func snapToStandardHDMIHz(_ rawHz: Double) -> Double {
+        let candidates: [Double] = [23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0, 120.0]
+        if let nearest = candidates.min(by: { abs($0 - rawHz) < abs($1 - rawHz) }),
+           abs(nearest - rawHz) <= 0.12 {
+            return nearest
+        }
+        return (rawHz >= 23.0 && rawHz <= 125.0) ? rawHz : 60.0
     }
 
     // MARK: - Public Playback Control API (delegated to non-isolated MPVCoreEngine)
@@ -787,6 +915,7 @@ final class MPVMetalViewController: UIViewController {
 
     private func applyDisplayCriteriaOnMain(mode: PlaybackDisplayMode, fps: Double, isHDR: Bool) {
         pendingDisplayCriteria = (mode, fps, isHDR)
+        engine.applyMotionProfile(mode: mode, displayHz: measuredDisplayHz)
         guard let window = view.window else { return }
         let dm = window.avDisplayManager
 
@@ -840,6 +969,7 @@ final class MPVMetalViewController: UIViewController {
     // MARK: - Clean Shutdown
 
     func shutdown() {
+        stopDisplayHzCalibration()
         UIApplication.shared.isIdleTimerDisabled = false
         resetDisplayCriteriaOnMain()
         engine.shutdownSync()

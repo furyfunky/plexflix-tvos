@@ -41,6 +41,7 @@ struct SettingsView: View {
 
     @State private var pinInfo: PlexPinResponse? = nil
     @State private var creatingPin: Bool = false
+    @FocusState private var syncHeaderFocused: Bool
 
     private var candidateURLs: [String] {
         APIClient.shared.defaultCandidateURLs()
@@ -77,6 +78,14 @@ struct SettingsView: View {
             loadLocalDisplayMode()
             if let existing = appState.appSettings {
                 applySettings(existing)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                syncHeaderFocused = true
+            }
+        }
+        .onChange(of: appState.contentFocusToken) { _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                syncHeaderFocused = true
             }
         }
         .task(id: appState.activeServerURL) {
@@ -119,6 +128,7 @@ struct SettingsView: View {
                     }
                 }
                 .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent, cornerRadius: 14, horizontalPadding: 28, verticalPadding: 15))
+                .focused($syncHeaderFocused)
                 .disabled(isSyncing)
 
                 Button {

@@ -20,6 +20,7 @@ struct ExploreView: View {
     @State private var loadingFeed: Bool = false
     @State private var errorMessage: String? = nil
     @State private var reloadNonce: Int = 0
+    @FocusState private var focusedCountryId: String?
 
     private static let mediaTypeOptions: [ExploreOption] = [
         ExploreOption(id: "all", label: "Phim Lẻ & Bộ"),
@@ -63,6 +64,18 @@ struct ExploreView: View {
         .background(PFTheme.bg.ignoresSafeArea())
         .task(id: appState.activeServerURL) {
             await loadTaxonomy()
+            if let first = countries.first?.id {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                    focusedCountryId = first
+                }
+            }
+        }
+        .onChange(of: appState.contentFocusToken) { _, _ in
+            if let target = countries.first(where: { $0.id == country })?.id ?? countries.first?.id {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                    focusedCountryId = target
+                }
+            }
         }
         .task(id: exploreQueryKey) {
             await loadExplore()
@@ -148,6 +161,7 @@ struct ExploreView: View {
                                         activeTextColor: .white
                                     )
                                 )
+                                .focused($focusedCountryId, equals: c.id)
                             }
                         }
                         .padding(.horizontal, 12)

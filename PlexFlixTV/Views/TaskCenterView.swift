@@ -15,6 +15,7 @@ struct TaskCenterView: View {
     @State private var busyJobId: String? = nil
     @State private var expandedEpisodesJobIds: Set<String> = []
     @State private var logSheetJob: MediaJob? = nil
+    @FocusState private var refreshButtonFocused: Bool
 
     // MARK: - Filtered Collections
 
@@ -49,6 +50,16 @@ struct TaskCenterView: View {
             .padding(.bottom, 80)
         }
         .background(PFTheme.bg.ignoresSafeArea())
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                refreshButtonFocused = true
+            }
+        }
+        .onChange(of: appState.contentFocusToken) { _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                refreshButtonFocused = true
+            }
+        }
         .task {
             await performRefresh()
         }
@@ -102,6 +113,7 @@ struct TaskCenterView: View {
                 }
             }
             .buttonStyle(CinemaGlassButtonStyle(tint: PFTheme.textPrimary))
+            .focused($refreshButtonFocused)
             .disabled(refreshing)
         }
         .focusSection()

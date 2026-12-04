@@ -50,6 +50,16 @@ struct SearchView: View {
             .padding(.bottom, 80)
         }
         .background(PFTheme.bg.ignoresSafeArea())
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                searchFieldFocused = true
+            }
+        }
+        .onChange(of: appState.contentFocusToken) { _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                searchFieldFocused = true
+            }
+        }
         .task(id: searchTaskId) {
             await performDebouncedSearch()
         }

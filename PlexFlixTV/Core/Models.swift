@@ -791,6 +791,35 @@ struct AudioStreamInfo: Codable, Hashable, Identifiable {
         }
         return base
     }
+
+    var isVietnamese: Bool {
+        let code = Self.fold(languageCode)
+        if code == "vi" || code == "vie" || code == "vn" || code.hasPrefix("vi-") || code.hasPrefix("vi_") {
+            return true
+        }
+        let combined = [language, title, displayTitle].map(Self.fold).joined(separator: " ")
+        if combined.contains("viet") { return true }
+        let tokens = combined.split { !$0.isLetter && !$0.isNumber }
+        return tokens.contains { $0 == "vi" || $0 == "vie" || $0 == "vn" }
+    }
+
+    var isVietnameseDub: Bool {
+        let combined = [language, title, displayTitle].map(Self.fold).joined(separator: " ")
+        let hasDubWord = combined.contains("thuyet minh")
+            || combined.contains("thuyetminh")
+            || combined.contains("long tieng")
+            || combined.contains("longtieng")
+            || combined.contains("dub")
+            || combined.contains("voiceover")
+        return isVietnamese || hasDubWord
+    }
+
+    private static func fold(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "đ", with: "d")
+            .replacingOccurrences(of: "Đ", with: "D")
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 struct SubtitleStreamInfo: Codable, Hashable, Identifiable {
@@ -930,6 +959,74 @@ struct MediaVersionInfo: Codable, Hashable, Identifiable {
         videoStreams = (try? c.decode([VideoStreamInfo].self, forKey: .videoStreams)) ?? []
         audioStreams = (try? c.decode([AudioStreamInfo].self, forKey: .audioStreams)) ?? []
         subtitleStreams = (try? c.decode([SubtitleStreamInfo].self, forKey: .subtitleStreams)) ?? []
+    }
+
+    var videoHeightEstimate: Int {
+        if let h = videoStreams.first?.height, h > 0 { return h }
+        let res = resolution.lowercased()
+        if is4k || res.contains("4k") || res.contains("2160") { return 2160 }
+        if res.contains("1080") { return 1080 }
+        if res.contains("720") { return 720 }
+        return 480
+    }
+
+    var hasVietnameseAudio: Bool {
+        audioStreams.contains { $0.isVietnamese }
+    }
+
+    var isDubbedVersion: Bool {
+        if audioStreams.contains(where: { $0.isVietnameseDub }) { return true }
+        let fn = Self.asciiFold(fileName)
+        return fn.contains("thuyetminh")
+            || fn.contains("thuyet minh")
+            || fn.contains("longtieng")
+            || fn.contains("long tieng")
+            || fn.contains(".vi.")
+            || fn.contains("_vi.")
+            || fn.contains("vietdub")
+            || fn.contains("vi-dub")
+    }
+
+    var enrichedLabel: String {
+        let base = label.isEmpty ? "\(resolution) · \(videoCodec.uppercased())" : label
+        if isDubbedVersion && !Self.asciiFold(base).contains("thuyet minh") {
+            return "🎙 Thuyết minh VI · \(base)"
+        }
+        if hasVietnameseAudio && !Self.asciiFold(base).contains("viet") {
+            return "Tiếng Việt · \(base)"
+        }
+        return base
+    }
+
+    var audioLanguagesSummary: String {
+        if audioStreams.isEmpty {
+            return isDubbedVersion ? "Tiếng Việt (Thuyết minh)" : ""
+        }
+        var seen = Set<String>()
+        var parts: [String] = []
+        for a in audioStreams {
+            let text: String
+            if a.isVietnameseDub {
+                text = "🎙 Tiếng Việt (Thuyết minh)"
+            } else if !a.language.isEmpty {
+                text = a.language
+            } else if !a.title.isEmpty {
+                text = a.title
+            } else {
+                text = a.languageCode.uppercased()
+            }
+            if !text.isEmpty && seen.insert(text.lowercased()).inserted {
+                parts.append(text)
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func asciiFold(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "đ", with: "d")
+            .replacingOccurrences(of: "Đ", with: "D")
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -1734,7 +1831,7 @@ enum PlaybackDisplayMode: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .lock60Hz: return "60Hz Mượt — Direct Play 4K HDR gốc (không chớp HDMI)"
+        case .lock60Hz: return "60Hz Mượt — Direct Play 4K HDR + Nội suy GPU chống giật (không chớp HDMI)"
         case .autoMatch: return "Auto Hz Điện Ảnh — Tự khớp 24/50/60Hz & HDR Apple TV"
         case .smooth60fps: return "⚡ 60fps Nội Suy Mượt — Nội suy 60fps qua máy chủ VAAPI"
         }

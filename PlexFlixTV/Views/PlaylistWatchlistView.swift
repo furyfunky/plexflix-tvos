@@ -11,6 +11,7 @@ struct PlaylistWatchlistView: View {
     @State private var removingItemId: String? = nil
     @State private var deletingPlaylist: Bool = false
     @State private var playlistToDelete: PlexPlaylist? = nil
+    @FocusState private var headerRefreshFocused: Bool
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -27,6 +28,16 @@ struct PlaylistWatchlistView: View {
             .padding(.bottom, 80)
         }
         .background(PFTheme.bg.ignoresSafeArea())
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                headerRefreshFocused = true
+            }
+        }
+        .onChange(of: appState.contentFocusToken) { _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                headerRefreshFocused = true
+            }
+        }
         .task(id: appState.activeServerURL) {
             async let p: Void = loadPlaylists(refresh: false)
             async let w: Void = appState.loadWatchlistFeed()
@@ -87,6 +98,7 @@ struct PlaylistWatchlistView: View {
                 }
             }
             .buttonStyle(CinemaGlassButtonStyle(cornerRadius: 14, horizontalPadding: 26, verticalPadding: 14))
+            .focused($headerRefreshFocused)
             .disabled(loadingList)
         }
         .focusSection()
