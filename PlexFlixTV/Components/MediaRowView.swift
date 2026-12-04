@@ -1,12 +1,21 @@
 import SwiftUI
 
+enum CardContextMenuMode: Hashable {
+    case continueWatching
+    case dismissible
+    case plain
+}
+
 // MARK: - Apple TV Poster & Continue-Watching Card
 
 struct MediaCardView: View {
     let item: MediaCardItem
     var isWide: Bool = false
+    var contextMode: CardContextMenuMode = .plain
+    var onRemoveContinue: ((MediaCardItem) -> Void)? = nil
     var onDismiss: ((MediaCardItem) -> Void)? = nil
     var onPlayDirect: ((MediaCardItem) -> Void)? = nil
+    var onToggleWatchlist: ((MediaCardItem) -> Void)? = nil
     let onSelect: (MediaCardItem) -> Void
 
     private var cardWidth: CGFloat {
@@ -50,7 +59,7 @@ struct MediaCardView: View {
     }
 
     var body: some View {
-        let cardButton = Button {
+        Button {
             onSelect(item)
         } label: {
             VStack(alignment: .leading, spacing: 0) {
@@ -62,32 +71,46 @@ struct MediaCardView: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(CinemaCardButtonStyle(cornerRadius: 14, focusScale: isWide ? 1.055 : 1.07))
-
-        if let onDismiss {
-            cardButton
-                .contextMenu {
-                    Button(role: .destructive) {
-                        onDismiss(item)
-                    } label: {
-                        Label("Bỏ khỏi Dành cho bạn (đổi phim khác)", systemImage: "hand.thumbsdown.fill")
-                    }
-
-                    Button {
-                        onSelect(item)
-                    } label: {
-                        Label("Xem chi tiết phim", systemImage: "info.circle.fill")
-                    }
-
-                    if item.availability.available, let onPlayDirect {
-                        Button {
-                            onPlayDirect(item)
-                        } label: {
-                            Label(item.hasResumeProgress ? "Tiếp tục phát" : "Phát ngay", systemImage: "play.fill")
-                        }
-                    }
+        .contextMenu {
+            if contextMode == .continueWatching, let onRemoveContinue {
+                Button(role: .destructive) {
+                    onRemoveContinue(item)
+                } label: {
+                    Label("Loại khỏi Tiếp tục xem", systemImage: "hand.thumbsdown.fill")
                 }
-        } else {
-            cardButton
+            } else if contextMode == .dismissible, let onDismiss {
+                Button(role: .destructive) {
+                    onDismiss(item)
+                } label: {
+                    Label("Loại khỏi danh sách (đổi phim khác)", systemImage: "hand.thumbsdown.fill")
+                }
+            }
+
+            Button {
+                onSelect(item)
+            } label: {
+                Label("Xem chi tiết phim", systemImage: "info.circle.fill")
+            }
+
+            if item.availability.available, let onPlayDirect {
+                Button {
+                    onPlayDirect(item)
+                } label: {
+                    Label(item.hasResumeProgress ? "Tiếp tục phát" : "Phát ngay", systemImage: "play.fill")
+                }
+            }
+
+            if let onToggleWatchlist {
+                let saved = item.inWatchlist == true
+                Button {
+                    onToggleWatchlist(item)
+                } label: {
+                    Label(
+                        saved ? "Bỏ khỏi danh sách lưu" : "Lưu vào Watchlist",
+                        systemImage: saved ? "checkmark.circle.fill" : "bookmark.fill"
+                    )
+                }
+            }
         }
     }
 
@@ -241,6 +264,17 @@ struct MediaCardView: View {
                     .fixedSize()
                 }
             }
+
+            if let charRole = item.characterRole?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !charRole.isEmpty {
+                let roleText = (charRole == "Đạo diễn" || charRole == "Biên kịch")
+                    ? charRole
+                    : "vai \(charRole)"
+                Text(roleText)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(PFTheme.gold.opacity(0.90))
+                    .lineLimit(1)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 11)
@@ -254,8 +288,11 @@ struct MediaRowView: View {
     let row: FeedRow
     var hint: String? = nil
     var focusFirstToken: Int? = nil
+    var contextMode: CardContextMenuMode = .plain
+    var onRemoveContinue: ((MediaCardItem) -> Void)? = nil
     var onDismiss: ((MediaCardItem) -> Void)? = nil
     var onPlayDirect: ((MediaCardItem) -> Void)? = nil
+    var onToggleWatchlist: ((MediaCardItem) -> Void)? = nil
     let onSelect: (MediaCardItem) -> Void
 
     @FocusState private var focusedCardId: String?
@@ -312,8 +349,11 @@ struct MediaRowView: View {
                         MediaCardView(
                             item: item,
                             isWide: isWideRow,
+                            contextMode: contextMode,
+                            onRemoveContinue: onRemoveContinue,
                             onDismiss: onDismiss,
                             onPlayDirect: onPlayDirect,
+                            onToggleWatchlist: onToggleWatchlist,
                             onSelect: onSelect
                         )
                         .focused($focusedCardId, equals: item.id)

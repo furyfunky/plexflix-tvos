@@ -36,10 +36,12 @@ final class AppState: ObservableObject {
 
     // Modals & Full-Screen Presentation
     @Published var selectedDetailItem: MediaCardItem? = nil
+    @Published var selectedPerson: CastMember? = nil
     @Published var activeJobSheet: JobSheetRequest? = nil
     @Published var activePlayback: ActivePlaybackLaunch? = nil
     @Published var loadingPlayback: Bool = false
     @Published var showServerSetup: Bool = false
+    @Published var exploreRefreshSeq: Int = 0
 
     // Toast
     @Published var toast: PFToast? = nil
@@ -300,9 +302,39 @@ final class AppState: ObservableObject {
             } else if activeSection.isFeedTab {
                 await loadCurrentFeed(force: true)
             }
-            showToast("Đã ẩn “\(item.title)” và tự nạp phim mới")
+            if activeSection == .explore {
+                exploreRefreshSeq &+= 1
+            }
+            showToast("Đã loại “\(item.title)” và tự đổi phim mới")
         } catch {
-            showToast("Không ẩn được phim đề xuất")
+            showToast("Không loại được phim khỏi danh sách")
+        }
+    }
+
+    func removeContinueWatching(_ item: MediaCardItem) async {
+        guard serverReady else { return }
+        let targetTab = activeSection.isFeedTab ? activeSection.rawValue : "for_you"
+        let targetAvail = availFilter.rawValue
+        do {
+            let res = try await APIClient.shared.removeContinueWatching(
+                item: item,
+                tab: targetTab,
+                avail: targetAvail
+            )
+            invalidateFeeds()
+            if let updated = res.feed, activeSection.isFeedTab {
+                let cacheKey = "\(targetTab):\(targetAvail)"
+                feedCache[cacheKey] = (Date(), updated)
+                feed = updated
+                if targetTab == "for_you" && targetAvail == "all" {
+                    persistSnapshot(updated)
+                }
+            } else if activeSection.isFeedTab {
+                await loadCurrentFeed(force: true)
+            }
+            showToast("Đã loại “\(item.title)” khỏi Tiếp tục xem")
+        } catch {
+            showToast("Không loại được khỏi Tiếp tục xem")
         }
     }
 

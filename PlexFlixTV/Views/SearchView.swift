@@ -235,7 +235,14 @@ struct SearchView: View {
 
                 LazyVGrid(columns: gridColumns, spacing: 38) {
                     ForEach(results) { item in
-                        MediaCardView(item: item) { selected in
+                        MediaCardView(
+                            item: item,
+                            contextMode: .plain,
+                            onPlayDirect: { appState.playPrimarySource(of: $0) },
+                            onToggleWatchlist: { target in
+                                Task { _ = await appState.toggleWatchlist(for: target) }
+                            }
+                        ) { selected in
                             appState.openItem(selected)
                         }
                     }

@@ -48,10 +48,13 @@ struct MPVPlaybackStats: Equatable {
     var colorTrc: String = ""
     var audioCodec: String = ""
     var audioChannels: Int = 0
+    var outputAudioChannels: Int = 0
     var sampleRate: Int = 0
     var cacheSeconds: Double = 0
     var droppedFrames: Int = 0
     var bitrateKbps: Int = 0
+    var scalerName: String = ""
+    var debandEnabled: Bool = false
 }
 
 // MARK: - MPV Player Delegate
@@ -156,22 +159,41 @@ private final class MPVCoreEngine: @unchecked Sendable {
             self.setOption(handle, "interpolation", "yes")
             self.setOption(handle, "tscale", "oversample")
 
-            // Network, LAN self-signed TLS & 4K REMUX RAM buffer
+            // Cinema 4K GPU upscaling, debanding & dynamic HDR tone-mapping (tuned for Apple TV 4K A15 + Samsung 4K TV)
+            self.setOption(handle, "scale", "ewa_lanczossharp")
+            self.setOption(handle, "cscale", "spline36")
+            self.setOption(handle, "dscale", "mitchell")
+            self.setOption(handle, "correct-downscaling", "yes")
+            self.setOption(handle, "linear-downscaling", "yes")
+            self.setOption(handle, "sigmoid-upscaling", "yes")
+            self.setOption(handle, "deband", "yes")
+            self.setOption(handle, "deband-iterations", "1")
+            self.setOption(handle, "deband-threshold", "32")
+            self.setOption(handle, "deband-range", "16")
+            self.setOption(handle, "deband-grain", "4")
+            self.setOption(handle, "dither-depth", "auto")
+            self.setOption(handle, "hdr-compute-peak", "yes")
+            self.setOption(handle, "tone-mapping", "bt.2446a")
+
+            // Network, LAN self-signed TLS & Apple TV 4GB RAM 4K REMUX buffer
             self.setOption(handle, "tls-verify", "no")
             self.setOption(handle, "network-timeout", "20")
-            self.setOption(handle, "demuxer-max-bytes", "128MiB")
-            self.setOption(handle, "demuxer-max-back-bytes", "48MiB")
+            self.setOption(handle, "demuxer-max-bytes", "256MiB")
+            self.setOption(handle, "demuxer-max-back-bytes", "64MiB")
             self.setOption(handle, "cache", "yes")
-            self.setOption(handle, "demuxer-readahead-secs", "30")
+            self.setOption(handle, "demuxer-readahead-secs", "60")
             self.setOption(handle, "http-header-fields", Self.defaultPlexHeaders.joined(separator: ","))
 
-            // Cinema subtitles (bottom letterbox bar + crisp Vietnamese diacritics)
+            // Cinema subtitles (bottom letterbox bar + HDR anti-glare ~150 nits + crisp Vietnamese diacritics)
             self.setOption(handle, "sub-use-margins", "yes")
             self.setOption(handle, "sub-ass-force-margins", "yes")
             self.setOption(handle, "sub-ass-override", "force")
             self.setOption(handle, "sub-font", "Helvetica Neue")
             self.setOption(handle, "sub-auto", "no")
             self.setOption(handle, "subs-with-matching-audio", "yes")
+            self.setOption(handle, "sub-hdr-peak", "150")
+            self.setOption(handle, "image-subs-hdr-peak", "150")
+            self.setOption(handle, "blend-subtitles", "yes")
 
             // Clean EOF signaling, fast keyframe seek, Apple TV LPCM audio, custom SwiftUI OSD only
             self.setOption(handle, "keep-open", "no")
@@ -521,7 +543,41 @@ private final class MPVCoreEngine: @unchecked Sendable {
         }
     }
 
-    func queryStats() -> MPVPlaybackStats {
+    func applyVideoQualityProfile(_ profile: VideoQualityProfile) {
+        mpvQueue.async { [weak self] in
+            guard let self, !self.isShuttingDown, let handle = self.mpv else { return }
+            switch profile {
+            case .cinema4K:
+                self.setPropertyString(handle, "scale", "ewa_lanczossharp")
+                self.setPropertyString(handle, "cscale", "spline36")
+                self.setPropertyString(handle, "dscale", "mitchell")
+                self.setPropertyFlag(handle, "correct-downscaling", true)
+                self.setPropertyFlag(handle, "linear-downscaling", true)
+                self.setPropertyFlag(handle, "sigmoid-upscaling", true)
+                self.setPropertyFlag(handle, "deband", true)
+                self.setPropertyString(handle, "deband-iterations", "1")
+                self.setPropertyString(handle, "deband-threshold", "32")
+                self.setPropertyString(handle, "deband-range", "16")
+                self.setPropertyString(handle, "deband-grain", "4")
+                self.setPropertyString(handle, "dither-depth", "auto")
+                self.setPropertyFlag(handle, "hdr-compute-peak", true)
+                self.setPropertyString(handle, "tone-mapping", "bt.2446a")
+            case .standard:
+                self.setPropertyString(handle, "scale", "spline36")
+                self.setPropertyString(handle, "cscale", "bilinear")
+                self.setPropertyString(handle, "dscale", "bilinear")
+                self.setPropertyFlag(handle, "correct-downscaling", false)
+                self.setPropertyFlag(handle, "linear-downscaling", false)
+                self.setPropertyFlag(handle, "sigmoid-upscaling", false)
+                self.setPropertyFlag(handle, "deband", false)
+                self.setPropertyString(handle, "dither-depth", "auto")
+                self.setPropertyFlag(handle, "hdr-compute-peak", false)
+                self.setPropertyString(handle, "tone-mapping", "spline")
+            }
+        }
+    }
+
+    func queryStats(outputAudioChannels: Int) -> MPVPlaybackStats {
         let read: () -> MPVPlaybackStats = {
             guard !self.isShuttingDown, let handle = self.mpv else {
                 return MPVPlaybackStats()
@@ -542,6 +598,7 @@ private final class MPVCoreEngine: @unchecked Sendable {
             stats.colorTrc = self.getPropertyString(handle, "video-params/gamma") ?? ""
             stats.audioCodec = self.getPropertyString(handle, "audio-codec-name") ?? ""
             stats.audioChannels = Int(self.getPropertyInt64(handle, "audio-params/channel-count") ?? 0)
+            stats.outputAudioChannels = outputAudioChannels
             stats.sampleRate = Int(self.getPropertyInt64(handle, "audio-params/samplerate") ?? 0)
             stats.cacheSeconds = max(0, self.getPropertyDouble(handle, "demuxer-cache-duration") ?? 0)
             let voDropped = Int(self.getPropertyInt64(handle, "frame-drop-count") ?? 0)
@@ -549,6 +606,8 @@ private final class MPVCoreEngine: @unchecked Sendable {
             stats.droppedFrames = voDropped + decDropped
             let vBitrateBps = self.getPropertyDouble(handle, "video-bitrate") ?? 0
             stats.bitrateKbps = vBitrateBps > 0 ? Int((vBitrateBps / 1000.0).rounded()) : 0
+            stats.scalerName = self.getPropertyString(handle, "scale") ?? ""
+            stats.debandEnabled = self.getPropertyFlag(handle, "deband") ?? false
             return stats
         }
 
@@ -773,6 +832,12 @@ final class MPVMetalViewController: UIViewController {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .moviePlayback, options: [])
             try session.setActive(true)
+            let maxChannels = session.maximumOutputNumberOfChannels
+            if maxChannels >= 8 {
+                try? session.setPreferredOutputNumberOfChannels(8) // 7.1 uncompressed LPCM
+            } else if maxChannels >= 6 {
+                try? session.setPreferredOutputNumberOfChannels(6) // 5.1 uncompressed LPCM
+            }
         } catch {
             // Non-fatal in simulator or restricted environments
         }
@@ -903,8 +968,13 @@ final class MPVMetalViewController: UIViewController {
         engine.setAspectMode(mode)
     }
 
+    func applyVideoQualityProfile(_ profile: VideoQualityProfile) {
+        engine.applyVideoQualityProfile(profile)
+    }
+
     func queryStats() -> MPVPlaybackStats {
-        engine.queryStats()
+        let outCh = AVAudioSession.sharedInstance().outputNumberOfChannels
+        return engine.queryStats(outputAudioChannels: outCh)
     }
 
     // MARK: - tvOS 17+ AVDisplayManager (Match Frame Rate & Dynamic Range)
@@ -920,7 +990,19 @@ final class MPVMetalViewController: UIViewController {
         let dm = window.avDisplayManager
 
         switch mode {
-        case .lock60Hz, .smooth60fps:
+        case .lock60Hz:
+            // Keep smooth 60Hz output (zero 24Hz judder), while STILL activating native HDR10/BT.2020 on 4K TV when content is HDR!
+            if isHDR,
+               dm.isDisplayCriteriaMatchingEnabled,
+               !dm.isDisplayModeSwitchInProgress,
+               let desc = Self.makeVideoFormatDescription(isHDR: true) {
+                let targetHz = Float((measuredDisplayHz >= 50.0 && measuredDisplayHz <= 120.0) ? measuredDisplayHz : 60.0)
+                dm.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: targetHz, formatDescription: desc)
+            } else {
+                dm.preferredDisplayCriteria = nil
+            }
+
+        case .smooth60fps:
             dm.preferredDisplayCriteria = nil
 
         case .autoMatch:

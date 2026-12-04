@@ -312,8 +312,21 @@ final class APIClient {
         }
         if !item.title.isEmpty { q.append(URLQueryItem(name: "title", value: item.title)) }
         if item.year > 0 { q.append(URLQueryItem(name: "year", value: String(item.year))) }
+        if let drk = item.discoverRatingKey, !drk.isEmpty {
+            q.append(URLQueryItem(name: "discover_rating_key", value: drk))
+        }
         comps.queryItems = q
         return try await request(comps.string ?? "/api/detail")
+    }
+
+    func fetchPersonDetail(name: String, tagKey: String = "") async throws -> PersonDetailResponse {
+        var comps = URLComponents()
+        comps.path = "/api/person"
+        var q: [URLQueryItem] = []
+        if !name.isEmpty { q.append(URLQueryItem(name: "name", value: name)) }
+        if !tagKey.isEmpty { q.append(URLQueryItem(name: "tag_key", value: tagKey)) }
+        comps.queryItems = q
+        return try await request(comps.string ?? "/api/person", timeout: 25)
     }
 
     func dismissRecommendation(item: MediaCardItem, tab: String, avail: String) async throws -> DismissRecommendationResponse {
@@ -321,9 +334,22 @@ final class APIClient {
             "item_id": item.id,
             "media_type": item.mediaType,
             "title": item.title,
+            "original_title": item.originalTitle ?? "",
             "year": item.year,
             "imdb_id": item.imdbId ?? "",
             "tmdb_id": item.tmdbId ?? "",
+            "tab": tab,
+            "avail": avail
+        ])
+    }
+
+    func removeContinueWatching(item: MediaCardItem, tab: String, avail: String) async throws -> RemoveContinueResponse {
+        let primary = item.availability.primary
+        return try await request("/api/continue/remove", method: "POST", body: [
+            "server_id": (item.serverId?.isEmpty == false ? item.serverId! : (primary?.serverId ?? "")),
+            "rating_key": (item.ratingKey?.isEmpty == false ? item.ratingKey! : (primary?.ratingKey ?? "")),
+            "show_rating_key": (item.showRatingKey?.isEmpty == false ? item.showRatingKey! : (primary?.showRatingKey ?? "")),
+            "title": item.title,
             "tab": tab,
             "avail": avail
         ])

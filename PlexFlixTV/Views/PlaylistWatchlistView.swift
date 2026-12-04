@@ -459,7 +459,17 @@ struct PlaylistWatchlistView: View {
 
                 LazyVStack(alignment: .leading, spacing: 30) {
                     ForEach(rows) { row in
-                        MediaRowView(row: row) { item in
+                        MediaRowView(
+                            row: row,
+                            contextMode: .plain,
+                            onPlayDirect: { appState.playPrimarySource(of: $0) },
+                            onToggleWatchlist: { target in
+                                Task {
+                                    _ = await appState.toggleWatchlist(for: target)
+                                    await appState.loadWatchlistFeed(force: true)
+                                }
+                            }
+                        ) { item in
                             appState.openItem(item)
                         }
                     }

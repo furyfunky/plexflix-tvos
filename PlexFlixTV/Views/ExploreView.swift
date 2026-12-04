@@ -47,7 +47,7 @@ struct ExploreView: View {
     }
 
     private var exploreQueryKey: String {
-        "\(country)|\(genre)|\(mediaType)|\(sortBy)|\(appState.availFilter.rawValue)|\(appState.activeServerURL)|\(reloadNonce)"
+        "\(country)|\(genre)|\(mediaType)|\(sortBy)|\(appState.availFilter.rawValue)|\(appState.activeServerURL)|\(reloadNonce)|\(appState.exploreRefreshSeq)"
     }
 
     var body: some View {
@@ -316,7 +316,19 @@ struct ExploreView: View {
             if !data.rows.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 30) {
                     ForEach(data.rows) { row in
-                        MediaRowView(row: row) { item in
+                        MediaRowView(
+                            row: row,
+                            contextMode: .dismissible,
+                            onDismiss: { item in
+                                Task { await appState.dismissRecommendation(item) }
+                            },
+                            onPlayDirect: { item in
+                                appState.playPrimarySource(of: item)
+                            },
+                            onToggleWatchlist: { item in
+                                Task { _ = await appState.toggleWatchlist(for: item) }
+                            }
+                        ) { item in
                             appState.openItem(item)
                         }
                     }
@@ -337,7 +349,19 @@ struct ExploreView: View {
 
                     LazyVGrid(columns: gridColumns, spacing: 38) {
                         ForEach(data.items) { item in
-                            MediaCardView(item: item) { selected in
+                            MediaCardView(
+                                item: item,
+                                contextMode: .dismissible,
+                                onDismiss: { target in
+                                    Task { await appState.dismissRecommendation(target) }
+                                },
+                                onPlayDirect: { target in
+                                    appState.playPrimarySource(of: target)
+                                },
+                                onToggleWatchlist: { target in
+                                    Task { _ = await appState.toggleWatchlist(for: target) }
+                                }
+                            ) { selected in
                                 appState.openItem(selected)
                             }
                         }

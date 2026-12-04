@@ -130,6 +130,10 @@ struct DetailView: View {
                             seasonsAndEpisodesSection
                         }
 
+                        if !castPeople.isEmpty {
+                            castAndCrewSection
+                        }
+
                         if !similar.isEmpty {
                             similarSection(scrollProxy: proxy)
                         }
@@ -156,6 +160,13 @@ struct DetailView: View {
         }
         .onChange(of: initialItem.id) { _, _ in
             navigateInPlace(to: initialItem)
+        }
+        .onChange(of: appState.selectedPerson) { oldVal, newVal in
+            if oldVal != nil && newVal == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    focusedControl = .primaryAction
+                }
+            }
         }
         .sheet(isPresented: $showPlaylistSheet) {
             playlistSheetContent
@@ -710,7 +721,7 @@ struct DetailView: View {
                     if let directors = detailItem.directors, !directors.isEmpty {
                         metadataRow(label: "Đạo diễn", value: directors.joined(separator: ", "))
                     }
-                    if let cast = detailItem.cast, !cast.isEmpty {
+                    if castPeople.isEmpty, let cast = detailItem.cast, !cast.isEmpty {
                         metadataRow(label: "Diễn viên", value: Array(cast.prefix(6)).joined(separator: ", "))
                     }
                     if let studio = detailItem.studio, !studio.isEmpty {
@@ -1027,6 +1038,127 @@ struct DetailView: View {
         .focusSection()
     }
 
+    // MARK: - Plex-Style Cast & Crew Carousel (Clickable -> PersonModalView)
+
+    private var castPeople: [CastMember] {
+        var out: [CastMember] = []
+        var seen = Set<String>()
+
+        let rawCast: [CastMember] = {
+            if let details = detailItem.castDetails, !details.isEmpty {
+                return details
+            }
+            return (detailItem.cast ?? []).map {
+                CastMember(name: $0, role: nil, thumb: nil, tagKey: nil, kind: "actor")
+            }
+        }()
+        for c in rawCast {
+            let k = c.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !k.isEmpty, seen.insert(k).inserted else { continue }
+            out.append(c)
+        }
+
+        let rawDirs: [CastMember] = {
+            if let details = detailItem.directorsDetails, !details.isEmpty {
+                return details
+            }
+            return (detailItem.directors ?? []).map {
+                CastMember(name: $0, role: "Đạo diễn", thumb: nil, tagKey: nil, kind: "director")
+            }
+        }()
+        for d in rawDirs {
+            let k = d.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !k.isEmpty, seen.insert(k).inserted else { continue }
+            out.append(
+                CastMember(
+                    name: d.name,
+                    role: (d.role?.isEmpty == false) ? d.role : "Đạo diễn",
+                    thumb: d.thumb,
+                    tagKey: d.tagKey,
+                    kind: "director"
+                )
+            )
+        }
+        return Array(out.prefix(22))
+    }
+
+    private var castAndCrewSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Diễn viên & Đạo diễn")
+                .font(.system(size: 32, weight: .bold))
+                .foregroundColor(PFTheme.textPrimary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 26) {
+                    ForEach(castPeople) { person in
+                        Button {
+                            appState.selectedPerson = person
+                        } label: {
+                            VStack(spacing: 12) {
+                                ZStack {
+                                    if let thumb = person.thumb, !thumb.isEmpty {
+                                        CachedAsyncImage(urlString: thumb, maxPixelSize: 320, contentMode: .fill) {
+                                            castInitialsBadge(person.name)
+                                        }
+                                    } else {
+                                        castInitialsBadge(person.name)
+                                    }
+                                }
+                                .frame(width: 146, height: 146)
+                                .clipShape(Circle())
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 2))
+
+                                VStack(spacing: 4) {
+                                    Text(person.name)
+                                        .font(.system(size: 20, weight: .bold))
+                                        .foregroundColor(PFTheme.textPrimary)
+                                        .lineLimit(1)
+
+                                    if let role = person.role?.trimmingCharacters(in: .whitespacesAndNewlines), !role.isEmpty {
+                                        Text(role)
+                                            .font(.system(size: 16, weight: .medium))
+                                            .foregroundColor(PFTheme.textMuted)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(width: 168)
+                            }
+                            .padding(.vertical, 14)
+                            .padding(.horizontal, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(PFTheme.bgElevated.opacity(0.88))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(PFTheme.border, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(CinemaCardButtonStyle(cornerRadius: 18, focusScale: 1.07))
+                    }
+                }
+                .padding(.vertical, 22)
+                .padding(.horizontal, 10)
+            }
+            .focusSection()
+        }
+    }
+
+    private func castInitialsBadge(_ name: String) -> some View {
+        let parts = name.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
+        let text: String = {
+            guard let first = parts.first else { return "?" }
+            if parts.count == 1 { return String(first.prefix(2)).uppercased() }
+            return "\(first.prefix(1))\(parts.last?.prefix(1) ?? "")".uppercased()
+        }()
+        return ZStack {
+            PFTheme.posterFallback
+            Text(text)
+                .font(.system(size: 46, weight: .black))
+                .foregroundColor(PFTheme.textSecondary)
+        }
+    }
+
     // MARK: - Similar Recommendations
 
     private func similarSection(scrollProxy: ScrollViewProxy) -> some View {
@@ -1038,7 +1170,15 @@ struct DetailView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 28) {
                     ForEach(similar) { sim in
-                        MediaCardView(item: sim, isWide: false) { selected in
+                        MediaCardView(
+                            item: sim,
+                            isWide: false,
+                            contextMode: .plain,
+                            onPlayDirect: { appState.playPrimarySource(of: $0) },
+                            onToggleWatchlist: { target in
+                                Task { _ = await appState.toggleWatchlist(for: target) }
+                            }
+                        ) { selected in
                             navigateInPlace(to: selected)
                             withAnimation(.easeOut(duration: 0.35)) {
                                 scrollProxy.scrollTo("detail-top", anchor: .top)

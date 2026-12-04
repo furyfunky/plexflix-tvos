@@ -187,6 +187,121 @@ struct Availability: Codable, Hashable {
     }
 }
 
+struct CastMember: Codable, Hashable, Identifiable {
+    var id: String { "\(kind ?? "actor"):\(tagKey?.isEmpty == false ? tagKey! : name.lowercased())" }
+    let name: String
+    let role: String?
+    let thumb: String?
+    let tagKey: String?
+    let kind: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, role, thumb, kind
+        case tagKey = "tag_key"
+    }
+
+    init(name: String, role: String? = nil, thumb: String? = nil, tagKey: String? = nil, kind: String? = "actor") {
+        self.name = name
+        self.role = role
+        self.thumb = thumb
+        self.tagKey = tagKey
+        self.kind = kind
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        role = try? c.decode(String.self, forKey: .role)
+        thumb = try? c.decode(String.self, forKey: .thumb)
+        tagKey = try? c.decode(String.self, forKey: .tagKey)
+        kind = try? c.decode(String.self, forKey: .kind)
+    }
+}
+
+struct PersonInfo: Codable, Hashable {
+    let name: String
+    let tagKey: String?
+    let thumb: String?
+    let knownFor: String?
+    let birthday: String?
+    let deathday: String?
+    let birthplace: String?
+    let summary: String?
+    let libraryCount: Int
+    let creditsCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case name, thumb, birthday, deathday, birthplace, summary
+        case tagKey = "tag_key"
+        case knownFor = "known_for"
+        case libraryCount = "library_count"
+        case creditsCount = "credits_count"
+    }
+
+    init(
+        name: String,
+        tagKey: String? = nil,
+        thumb: String? = nil,
+        knownFor: String? = nil,
+        birthday: String? = nil,
+        deathday: String? = nil,
+        birthplace: String? = nil,
+        summary: String? = nil,
+        libraryCount: Int = 0,
+        creditsCount: Int = 0
+    ) {
+        self.name = name
+        self.tagKey = tagKey
+        self.thumb = thumb
+        self.knownFor = knownFor
+        self.birthday = birthday
+        self.deathday = deathday
+        self.birthplace = birthplace
+        self.summary = summary
+        self.libraryCount = libraryCount
+        self.creditsCount = creditsCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        tagKey = try? c.decode(String.self, forKey: .tagKey)
+        thumb = try? c.decode(String.self, forKey: .thumb)
+        knownFor = try? c.decode(String.self, forKey: .knownFor)
+        birthday = try? c.decode(String.self, forKey: .birthday)
+        deathday = try? c.decode(String.self, forKey: .deathday)
+        birthplace = try? c.decode(String.self, forKey: .birthplace)
+        summary = try? c.decode(String.self, forKey: .summary)
+        libraryCount = (try? c.decode(Int.self, forKey: .libraryCount)) ?? 0
+        creditsCount = (try? c.decode(Int.self, forKey: .creditsCount)) ?? 0
+    }
+}
+
+struct PersonDetailResponse: Codable {
+    let person: PersonInfo
+    let libraryItems: [MediaCardItem]
+    let discoverItems: [MediaCardItem]
+
+    enum CodingKeys: String, CodingKey {
+        case person
+        case libraryItems = "library_items"
+        case discoverItems = "discover_items"
+    }
+
+    init(person: PersonInfo, libraryItems: [MediaCardItem], discoverItems: [MediaCardItem]) {
+        self.person = person
+        self.libraryItems = libraryItems
+        self.discoverItems = discoverItems
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        person = (try? c.decode(PersonInfo.self, forKey: .person)) ?? PersonInfo(name: "")
+        libraryItems = (try? c.decode([MediaCardItem].self, forKey: .libraryItems)) ?? []
+        discoverItems = (try? c.decode([MediaCardItem].self, forKey: .discoverItems)) ?? []
+    }
+}
+
 struct MediaCardItem: Codable, Hashable, Identifiable {
     let id: String
     let mediaType: String
@@ -215,6 +330,9 @@ struct MediaCardItem: Codable, Hashable, Identifiable {
     let countries: [String]?
     let directors: [String]?
     let cast: [String]?
+    let castDetails: [CastMember]?
+    let directorsDetails: [CastMember]?
+    let characterRole: String?
     let durationMs: Int64?
     let leafCount: Int?
     let watched: Bool?
@@ -257,6 +375,9 @@ struct MediaCardItem: Codable, Hashable, Identifiable {
         case countries
         case directors
         case cast
+        case castDetails = "cast_details"
+        case directorsDetails = "directors_details"
+        case characterRole = "character_role"
         case durationMs = "duration_ms"
         case leafCount = "leaf_count"
         case watched
@@ -301,6 +422,9 @@ struct MediaCardItem: Codable, Hashable, Identifiable {
         countries = try? c.decode([String].self, forKey: .countries)
         directors = try? c.decode([String].self, forKey: .directors)
         cast = try? c.decode([String].self, forKey: .cast)
+        castDetails = try? c.decode([CastMember].self, forKey: .castDetails)
+        directorsDetails = try? c.decode([CastMember].self, forKey: .directorsDetails)
+        characterRole = try? c.decode(String.self, forKey: .characterRole)
         durationMs = try? c.decode(Int64.self, forKey: .durationMs)
         leafCount = try? c.decode(Int.self, forKey: .leafCount)
         watched = try? c.decode(Bool.self, forKey: .watched)
@@ -379,6 +503,9 @@ struct MediaCardItem: Codable, Hashable, Identifiable {
         countries: [String]?,
         directors: [String]?,
         cast: [String]?,
+        castDetails: [CastMember]? = nil,
+        directorsDetails: [CastMember]? = nil,
+        characterRole: String? = nil,
         durationMs: Int64?,
         leafCount: Int?,
         watched: Bool?,
@@ -420,6 +547,9 @@ struct MediaCardItem: Codable, Hashable, Identifiable {
         self.countries = countries
         self.directors = directors
         self.cast = cast
+        self.castDetails = castDetails
+        self.directorsDetails = directorsDetails
+        self.characterRole = characterRole
         self.durationMs = durationMs
         self.leafCount = leafCount
         self.watched = watched
@@ -466,6 +596,9 @@ struct MediaCardItem: Codable, Hashable, Identifiable {
             countries: (countries?.isEmpty == false) ? countries : seed.countries,
             directors: (directors?.isEmpty == false) ? directors : seed.directors,
             cast: (cast?.isEmpty == false) ? cast : seed.cast,
+            castDetails: (castDetails?.isEmpty == false) ? castDetails : seed.castDetails,
+            directorsDetails: (directorsDetails?.isEmpty == false) ? directorsDetails : seed.directorsDetails,
+            characterRole: (characterRole?.isEmpty == false) ? characterRole : seed.characterRole,
             durationMs: (durationMs ?? 0) > 0 ? durationMs : seed.durationMs,
             leafCount: (leafCount ?? 0) > 0 ? leafCount : seed.leafCount,
             watched: watched ?? seed.watched,
@@ -1799,10 +1932,22 @@ struct ClearDismissedResponse: Codable {
     let cleared: Int
 }
 
+struct RemoveContinueResponse: Codable {
+    let ok: Bool
+    let plexSynced: Bool?
+    let feed: HomeFeedResponse?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, feed
+        case plexSynced = "plex_synced"
+    }
+}
+
 // MARK: - Unified UserDefaults Keys (Shared across SettingsView & PlayerViewModel)
 
 enum PFPrefsKey {
     static let displayMode = "plexflix_tvos_display_mode_v1"
+    static let videoQuality = "plexflix_tvos_video_quality_v1"
     static let seekBackSec = "plexflix_tvos_seek_back_sec_v1"
     static let seekFwdSec = "plexflix_tvos_seek_fwd_sec_v1"
     static let subStyle = "plexflix_tvos_sub_style_v1"
@@ -1813,6 +1958,27 @@ enum PFPrefsKey {
 }
 
 // MARK: - Player Preferences & Modes
+
+enum VideoQualityProfile: String, CaseIterable, Identifiable {
+    case cinema4K = "cinema_4k"
+    case standard = "standard"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .cinema4K: return "✨ Rạp phim 4K"
+        case .standard: return "Tiêu chuẩn"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .cinema4K: return "Rạp phim 4K — Upscale siêu nét (ewa_lanczossharp) + Khử bệt + HDR động"
+        case .standard: return "Tiêu chuẩn — Nhẹ GPU, ưu tiên mát máy cho 4K 60fps nặng"
+        }
+    }
+}
 
 enum PlaybackDisplayMode: String, CaseIterable, Identifiable {
     case lock60Hz = "lock_60hz"

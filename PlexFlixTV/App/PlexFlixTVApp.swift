@@ -82,7 +82,7 @@ struct RootContainerView: View {
                     .prefersDefaultFocus(true, in: rootFocusNamespace)
                 }
                 .focusScope(rootFocusNamespace)
-                .disabled(appState.selectedDetailItem != nil || appState.loadingPlayback)
+                .disabled(appState.selectedDetailItem != nil || appState.selectedPerson != nil || appState.loadingPlayback)
             } else if appState.discoveringServer {
                 VStack(spacing: 28) {
                     brandLogoLarge
@@ -104,8 +104,25 @@ struct RootContainerView: View {
                         appState.requestContentFocus()
                     }
                 }
+                .disabled(appState.selectedPerson != nil)
                 .transition(.opacity)
                 .zIndex(60)
+            }
+
+            // Actor / Director Profile & Filmography Overlay
+            if let person = appState.selectedPerson {
+                PersonModalView(
+                    seedPerson: person,
+                    onClose: {
+                        appState.selectedPerson = nil
+                    },
+                    onSelectItem: { selected in
+                        appState.selectedPerson = nil
+                        appState.selectedDetailItem = selected
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(65)
             }
 
             // Loading Playback HUD

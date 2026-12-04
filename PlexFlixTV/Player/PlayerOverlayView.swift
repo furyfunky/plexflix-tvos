@@ -653,6 +653,9 @@ struct PlayerScreenView: View {
             ? "GPU \(vm.stats.tscale.isEmpty ? "oversample" : vm.stats.tscale) ON"
             : "OFF"
         let motionLine = String(format: "Motion: %@ · Interp: %@ @ %.2fHz (Mistimed: %d)", syncModeStr, interpStr, dispHz, vm.stats.mistimedFrames)
+        let scalerStr = vm.stats.scalerName.isEmpty ? (vm.videoQualityProfile == .cinema4K ? "ewa_lanczossharp" : "spline36") : vm.stats.scalerName
+        let qualityLine = "Quality: \(vm.videoQualityProfile.shortLabel) (\(scalerStr)\(vm.stats.debandEnabled ? " + Deband" : ""))"
+        let outChLabel = vm.stats.outputAudioChannels >= 8 ? "7.1 LPCM" : (vm.stats.outputAudioChannels >= 6 ? "5.1 LPCM" : "LPCM \(max(2, vm.stats.outputAudioChannels))ch")
 
         return VStack(alignment: .leading, spacing: 6) {
             Text(modeHeader)
@@ -663,9 +666,11 @@ struct PlayerScreenView: View {
             Text(String(format: "Video: %@ · %dx%d @ %.2ffps (%@)%@", vCodec, width, height, fps, hdrText, bitrateStr))
             Text(motionLine)
                 .foregroundColor(vm.stats.interpolation ? PFTheme.gold : PFTheme.textPrimary.opacity(0.95))
-            Text("Audio: \(aCodec) · \(aCh)ch · \(aSr) (LPCM)")
-            Text(String(format: "Buffer: %.1fs | BackBuf: 48MiB | Dropped: %d", vm.stats.cacheSeconds, vm.stats.droppedFrames))
-            Text("Sub: \(vm.subtitleStyleSummary) | Plex Sync: \(vm.lastSyncLabel)")
+            Text(qualityLine)
+                .foregroundColor(vm.videoQualityProfile == .cinema4K ? PFTheme.nas : PFTheme.textPrimary.opacity(0.95))
+            Text("Audio: \(aCodec) · \(aCh)ch · \(aSr) → \(outChLabel)")
+            Text(String(format: "Buffer: %.1fs | Cache: 256MiB | Dropped: %d", vm.stats.cacheSeconds, vm.stats.droppedFrames))
+            Text("Sub: \(vm.subtitleStyleSummary) (HDR 150nits) | Plex Sync: \(vm.lastSyncLabel)")
         }
         .font(.system(size: 18, weight: .medium, design: .monospaced))
         .foregroundColor(PFTheme.textPrimary.opacity(0.95))
@@ -1510,6 +1515,23 @@ private struct OptionsPickerOverlay: View {
                                     activeTextColor: mode == .smooth60fps ? .black : .white
                                 ))
                                 .focused($focusedOption, equals: "mode:\(mode.rawValue)")
+                            }
+                        }
+                    }
+
+                    // 1B. Video Quality & GPU Upscaling (Cinema 4K vs Standard)
+                    VStack(alignment: .leading, spacing: 12) {
+                        sectionHeader("CHẤT LƯỢNG HÌNH ẢNH & UPSCALE 4K GPU", value: vm.videoQualityProfile.title)
+                        HStack(spacing: 14) {
+                            ForEach(VideoQualityProfile.allCases) { profile in
+                                Button(profile.shortLabel) {
+                                    vm.setVideoQualityProfile(profile)
+                                }
+                                .buttonStyle(CinemaChipButtonStyle(
+                                    isSelected: vm.videoQualityProfile == profile,
+                                    activeColor: profile == .cinema4K ? PFTheme.nas : PFTheme.accent,
+                                    activeTextColor: profile == .cinema4K ? .black : .white
+                                ))
                             }
                         }
                     }

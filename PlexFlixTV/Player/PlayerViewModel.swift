@@ -124,6 +124,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     @Published var playbackInfo: PlaybackInfo
     @Published var activeVersionIndex: Int = 0
     @Published var displayMode: PlaybackDisplayMode = .lock60Hz
+    @Published var videoQualityProfile: VideoQualityProfile = .cinema4K
     @Published var useProxyFallback: Bool = false
     @Published var useCompatRemuxFallback: Bool = false
     @Published var remuxStartOffsetSec: Double = 0.0
@@ -443,11 +444,12 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         isBuffering = false
         errorMessage = nil
 
-        // Apply cinema subtitle style, delay, speed, aspect ratio, and display criteria
+        // Apply cinema subtitle style, delay, speed, aspect ratio, quality profile, and display criteria
         pushSubtitleStyleToMPV()
         controller?.setSubtitleDelay(isServerRemuxActive ? 0.0 : subOffsetSec)
         controller?.setSpeed(currentSpeed)
         controller?.setAspectMode(aspectMode)
+        controller?.applyVideoQualityProfile(videoQualityProfile)
         controller?.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
 
         // Sideload external text subtitles (and all text subs in server-remux/smooth60 mode)
@@ -595,6 +597,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         hideOverlaysForCleanStart()
         flashTopBanner(durationSec: 2.5)
 
+        controller.applyVideoQualityProfile(videoQualityProfile)
         controller.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
         controller.applySubtitleStyle(subStyle, hudLiftPct: currentSubtitleHudLiftPct)
         controller.setSpeed(currentSpeed)
@@ -1680,6 +1683,13 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         controller?.setAspectMode(mode)
     }
 
+    func setVideoQualityProfile(_ profile: VideoQualityProfile) {
+        videoQualityProfile = profile
+        UserDefaults.standard.set(profile.rawValue, forKey: PFPrefsKey.videoQuality)
+        controller?.applyVideoQualityProfile(profile)
+        showPlayerToast("Chất lượng hình: \(profile.shortLabel)")
+    }
+
     func setDisplayMode(_ mode: PlaybackDisplayMode) {
         let oldWasRemux = isServerRemuxActive
         displayMode = mode
@@ -1947,6 +1957,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         if let rawMode = ud.string(forKey: Self.udDisplayModeKey),
            let parsed = PlaybackDisplayMode(rawValue: rawMode) {
             displayMode = parsed
+        }
+        if let rawQuality = ud.string(forKey: PFPrefsKey.videoQuality),
+           let parsedQ = VideoQualityProfile(rawValue: rawQuality) {
+            videoQualityProfile = parsedQ
         }
 
         // Seed from server playerPrefs first, then apply local UserDefaults override if saved

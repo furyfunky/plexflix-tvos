@@ -27,6 +27,7 @@ struct SettingsView: View {
     @State private var seekBackwardSec: Int = 10
     @State private var seekForwardSec: Int = 30
     @State private var displayMode: PlaybackDisplayMode = .lock60Hz
+    @State private var videoQuality: VideoQualityProfile = .cinema4K
     @State private var autoPlayNext: Bool = true
     @State private var includeAdult: Bool = false
     @State private var preferredSubLang: String = "vi,en"
@@ -260,6 +261,38 @@ struct SettingsView: View {
                         .scrollClipDisabled()
 
                         Text(displayMode.title)
+                            .font(.system(size: 18))
+                            .foregroundColor(PFTheme.textMuted)
+                    }
+                    .focusSection()
+
+                    // Chất lượng hình ảnh & Upscale 4K GPU
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Chất lượng hình ảnh & Upscale 4K GPU")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundColor(PFTheme.textSecondary)
+
+                        HStack(spacing: 12) {
+                            ForEach(VideoQualityProfile.allCases) { profile in
+                                Button {
+                                    videoQuality = profile
+                                    UserDefaults.standard.set(profile.rawValue, forKey: PFPrefsKey.videoQuality)
+                                } label: {
+                                    Text(profile.shortLabel)
+                                }
+                                .buttonStyle(
+                                    CinemaChipButtonStyle(
+                                        isSelected: videoQuality == profile,
+                                        activeColor: profile == .cinema4K ? PFTheme.gold : PFTheme.accent,
+                                        activeTextColor: profile == .cinema4K ? .black : .white
+                                    )
+                                )
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+
+                        Text(videoQuality.title)
                             .font(.system(size: 18))
                             .foregroundColor(PFTheme.textMuted)
                     }
@@ -814,6 +847,10 @@ struct SettingsView: View {
         if let raw = UserDefaults.standard.string(forKey: Self.displayModeKey),
            let parsed = PlaybackDisplayMode(rawValue: raw) {
             displayMode = parsed
+        }
+        if let rawQ = UserDefaults.standard.string(forKey: PFPrefsKey.videoQuality),
+           let parsedQ = VideoQualityProfile(rawValue: rawQ) {
+            videoQuality = parsedQ
         }
     }
 
