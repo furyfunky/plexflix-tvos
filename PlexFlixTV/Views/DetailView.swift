@@ -56,8 +56,23 @@ struct DetailView: View {
         return seasons[selectedSeasonIdx]
     }
 
+    private var activeInProgressEpisode: EpisodeItem? {
+        if let ep = currentSeason?.episodes.first(where: { $0.viewOffsetMs >= 5_000 }) {
+            return ep
+        }
+        for season in seasons {
+            if let ep = season.episodes.first(where: { $0.viewOffsetMs >= 5_000 }) {
+                return ep
+            }
+        }
+        return nil
+    }
+
     private var resumeMs: Int64 {
         if clearedResumeOffset { return 0 }
+        if detailItem.isShow, let ep = activeInProgressEpisode {
+            return ep.viewOffsetMs
+        }
         if let srcOffset = selectedSource?.viewOffsetMs, srcOffset > 0 {
             return srcOffset
         }
@@ -65,7 +80,7 @@ struct DetailView: View {
     }
 
     private var hasResume: Bool {
-        resumeMs > 15_000
+        resumeMs >= 5_000
     }
 
     private var isOnNas: Bool {
@@ -160,6 +175,13 @@ struct DetailView: View {
         }
         .onChange(of: initialItem.id) { _, _ in
             navigateInPlace(to: initialItem)
+        }
+        .onChange(of: appState.playbackRefreshSeq) { _, _ in
+            Task {
+                // Allow Plex /:/timeline stopped request to commit before refreshing episodes & detail
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                await reloadAfterPlayback()
+            }
         }
         .onChange(of: appState.selectedPerson) { oldVal, newVal in
             if oldVal != nil && newVal == nil {
@@ -324,9 +346,11 @@ struct DetailView: View {
             // Zone 1: Primary Playback or Watchlist CTA
             HStack(spacing: 14) {
                 if let src = selectedSource {
+                    let targetServerId = (detailItem.isShow ? activeInProgressEpisode?.serverId : nil) ?? src.serverId
+                    let targetRatingKey = (detailItem.isShow ? activeInProgressEpisode?.ratingKey : nil) ?? src.ratingKey
                     Button {
                         Task {
-                            await appState.startPlayback(serverId: src.serverId, ratingKey: src.ratingKey, startFromZero: false)
+                            await appState.startPlayback(serverId: targetServerId, ratingKey: targetRatingKey, startFromZero: false)
                         }
                     } label: {
                         HStack(spacing: 12) {
@@ -345,7 +369,7 @@ struct DetailView: View {
                     if hasResume {
                         Button {
                             Task {
-                                await appState.startPlayback(serverId: src.serverId, ratingKey: src.ratingKey, startFromZero: true)
+                                await appState.startPlayback(serverId: targetServerId, ratingKey: targetRatingKey, startFromZero: true)
                             }
                         } label: {
                             HStack(spacing: 10) {
@@ -784,7 +808,7 @@ struct DetailView: View {
 
                 Spacer()
 
-                Text("Giữ OK trên tập để Tải NAS / Thuyết minh")
+                Text("Giữ OK trên Season / Tập để đánh dấu đã xem, tải NAS, thuyết minh")
                     .font(.system(size: 18, weight: .medium))
                     .foregroundColor(PFTheme.textDim)
             }
@@ -843,7 +867,7 @@ struct DetailView: View {
     }
 
     private func preferredScrollEpisodeId(in season: SeasonItem) -> String? {
-        if let inProgress = season.episodes.first(where: { $0.viewOffsetMs > 15_000 && !$0.watched }) {
+        if let inProgress = season.episodes.first(where: { $0.viewOffsetMs >= 5_000 }) {
             return inProgress.id
         }
         if let epNum = initialItem.episodeNum,
@@ -864,10 +888,13 @@ struct DetailView: View {
                     ForEach(Array(seasons.enumerated()), id: \.element.id) { idx, season in
                         let epCount = season.episodeCount > 0 ? season.episodeCount : season.episodes.count
                         let labelTitle = season.title.isEmpty ? "Season \(season.seasonNum)" : season.title
+                        let chipLabel = season.allWatched
+                            ? "✓ \(labelTitle) (\(epCount) tập)"
+                            : "\(labelTitle) (\(epCount) tập)"
                         Button {
                             selectedSeasonIdx = idx
                         } label: {
-                            Text("\(labelTitle) (\(epCount) tập)")
+                            Text(chipLabel)
                         }
                         .buttonStyle(
                             CinemaChipButtonStyle(
@@ -876,6 +903,36 @@ struct DetailView: View {
                                 activeTextColor: .white
                             )
                         )
+                        .contextMenu {
+                            if let src = selectedSource {
+                                if !season.ratingKey.isEmpty {
+                                    if !season.allWatched {
+                                        Button {
+                                            Task { await handleSetSeasonWatched(season, source: src, watched: true) }
+                                        } label: {
+                                            Label("Đánh dấu đã xem cả \(labelTitle)", systemImage: "checkmark.circle.fill")
+                                        }
+                                    }
+                                    if season.watchedCount > 0 || season.episodes.contains(where: { $0.viewOffsetMs >= 5_000 }) {
+                                        Button {
+                                            Task { await handleSetSeasonWatched(season, source: src, watched: false) }
+                                        } label: {
+                                            Label("Đánh dấu chưa xem cả \(labelTitle)", systemImage: "arrow.uturn.backward.circle")
+                                        }
+                                    }
+                                }
+                                Button {
+                                    openJobSheet(mode: "download", source: src, seasonNum: season.seasonNum, episode: nil)
+                                } label: {
+                                    Label("Tải cả \(labelTitle) về NAS", systemImage: "arrow.down.circle.fill")
+                                }
+                                Button {
+                                    openJobSheet(mode: "voiceover", source: src, seasonNum: season.seasonNum, episode: nil)
+                                } label: {
+                                    Label("Thuyết minh cả \(labelTitle)", systemImage: "mic.fill")
+                                }
+                            }
+                        }
                     }
                 }
                 .padding(.vertical, 10)
@@ -1013,14 +1070,14 @@ struct DetailView: View {
                     }
                     .frame(width: cardWidth, height: thumbHeight)
 
-                    // Bottom Netflix-red resume bar
-                    if ep.computedProgress > 0.01 {
+                    // Bottom Netflix-red resume bar (visible even for early partial progress >= 5s)
+                    if ep.computedProgress > 0.002 {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Rectangle().fill(Color.white.opacity(0.24))
                                 Rectangle()
                                     .fill(PFTheme.accent)
-                                    .frame(width: geo.size.width * CGFloat(ep.computedProgress))
+                                    .frame(width: max(14, geo.size.width * CGFloat(ep.computedProgress)))
                             }
                         }
                         .frame(height: 6)
@@ -1041,7 +1098,7 @@ struct DetailView: View {
                         if !dur.isEmpty {
                             Text(dur)
                         }
-                        if ep.viewOffsetMs > 15_000 {
+                        if ep.viewOffsetMs >= 5_000 {
                             Text("· Dở tại \(PFFormat.clock(Double(ep.viewOffsetMs) / 1000.0))")
                                 .foregroundColor(PFTheme.accentHover)
                         } else if ep.watched {
@@ -1082,16 +1139,32 @@ struct DetailView: View {
                     await appState.startPlayback(serverId: ep.serverId, ratingKey: ep.ratingKey, startFromZero: false)
                 }
             } label: {
-                Label(ep.viewOffsetMs > 15_000 ? "Tiếp tục xem Tập \(ep.episodeNum)" : "Phát Tập \(ep.episodeNum)", systemImage: "play.fill")
+                Label(ep.viewOffsetMs >= 5_000 ? "Tiếp tục xem Tập \(ep.episodeNum)" : "Phát Tập \(ep.episodeNum)", systemImage: "play.fill")
             }
 
-            if ep.viewOffsetMs > 15_000 || ep.watched {
+            if ep.viewOffsetMs >= 5_000 || ep.watched {
                 Button {
                     Task {
                         await appState.startPlayback(serverId: ep.serverId, ratingKey: ep.ratingKey, startFromZero: true)
                     }
                 } label: {
                     Label("Phát từ đầu", systemImage: "arrow.counterclockwise")
+                }
+            }
+
+            if !ep.watched {
+                Button {
+                    Task { await handleSetEpisodeWatched(ep, watched: true) }
+                } label: {
+                    Label("Đánh dấu đã xem Tập \(ep.episodeNum)", systemImage: "checkmark.circle.fill")
+                }
+            }
+
+            if ep.watched || ep.viewOffsetMs >= 5_000 {
+                Button {
+                    Task { await handleSetEpisodeWatched(ep, watched: false) }
+                } label: {
+                    Label("Đánh dấu chưa xem Tập \(ep.episodeNum)", systemImage: "arrow.uturn.backward.circle")
                 }
             }
 
@@ -1248,6 +1321,9 @@ struct DetailView: View {
                             onPlayDirect: { appState.playPrimarySource(of: $0) },
                             onToggleWatchlist: { target in
                                 Task { _ = await appState.toggleWatchlist(for: target) }
+                            },
+                            onToggleWatched: { target in
+                                Task { await appState.toggleItemWatched(target) }
                             }
                         ) { selected in
                             navigateInPlace(to: selected)
@@ -1508,6 +1584,54 @@ struct DetailView: View {
         }
     }
 
+    private func reloadSeasonsSilently() async {
+        guard detailItem.isShow, let src = selectedSource else { return }
+        let showKey = (src.showRatingKey?.isEmpty == false) ? src.showRatingKey! : src.ratingKey
+        guard !showKey.isEmpty else { return }
+        let prevSeasonNum = currentSeason?.seasonNum
+        let prevIdx = selectedSeasonIdx
+        do {
+            let res = try await APIClient.shared.fetchSeasons(serverId: src.serverId, showRatingKey: showKey)
+            if !Task.isCancelled {
+                seasons = res.seasons
+                if let prevSeasonNum,
+                   let matchIdx = res.seasons.firstIndex(where: { $0.seasonNum == prevSeasonNum }) {
+                    selectedSeasonIdx = matchIdx
+                } else if res.seasons.indices.contains(prevIdx) {
+                    selectedSeasonIdx = prevIdx
+                } else {
+                    selectedSeasonIdx = 0
+                }
+            }
+        } catch {
+            // Keep existing seasons list gracefully if silent refresh fails
+        }
+    }
+
+    private func reloadAfterPlayback() async {
+        clearedResumeOffset = false
+        if detailItem.isShow {
+            await reloadSeasonsSilently()
+        }
+        let seed = detailItem
+        do {
+            let res = try await APIClient.shared.fetchDetail(for: seed)
+            if Task.isCancelled { return }
+            let enriched = res.item.merged(withFallback: seed)
+            detailItem = enriched
+            isWatched = enriched.watched ?? isWatched
+            if let currentId = selectedSource?.id,
+               let exactMatch = enriched.availability.sources.first(where: { $0.id == currentId }) {
+                selectedSource = exactMatch
+            } else if let sid = selectedSource?.serverId,
+                      let serverMatch = enriched.availability.sources.first(where: { $0.serverId == sid }) {
+                selectedSource = serverMatch
+            }
+        } catch {
+            // Keep existing detail gracefully
+        }
+    }
+
     private func handleToggleWatchlist() async {
         var payloadItem = detailItem
         payloadItem.inWatchlist = inWatchlist
@@ -1518,22 +1642,64 @@ struct DetailView: View {
 
     private func handleToggleWatched(source: MediaSource) async {
         let nextWatched = !isWatched
-        do {
-            let res = try await APIClient.shared.setWatched(
-                serverId: source.serverId,
-                ratingKey: source.ratingKey,
-                watched: nextWatched
-            )
-            if res.ok == true {
-                isWatched = nextWatched
-                clearedResumeOffset = true
-                appState.invalidateFeeds()
-                appState.showToast(nextWatched ? "Đã đánh dấu đã xem trên Plex" : "Đã đánh dấu chưa xem trên Plex")
-            } else {
-                appState.showToast(res.error ?? "Không thể cập nhật trạng thái xem trên Plex")
+        let targetKey = detailItem.isShow
+            ? ((source.showRatingKey?.isEmpty == false) ? source.showRatingKey! : source.ratingKey)
+            : source.ratingKey
+        let msg = nextWatched
+            ? "Đã đánh dấu đã xem “\(detailItem.title)”"
+            : "Đã đánh dấu chưa xem “\(detailItem.title)”"
+        let ok = await appState.markWatched(
+            serverId: source.serverId,
+            ratingKey: targetKey,
+            watched: nextWatched,
+            toastLabel: msg
+        )
+        if ok {
+            isWatched = nextWatched
+            clearedResumeOffset = true
+            if detailItem.isShow {
+                await reloadSeasonsSilently()
             }
-        } catch {
-            appState.showToast("Không thể cập nhật trạng thái xem: \(error.localizedDescription)")
+        }
+    }
+
+    private func handleSetEpisodeWatched(_ ep: EpisodeItem, watched: Bool) async {
+        let msg = watched
+            ? "Đã đánh dấu đã xem Tập \(ep.episodeNum)"
+            : "Đã đánh dấu chưa xem Tập \(ep.episodeNum)"
+        let ok = await appState.markWatched(
+            serverId: ep.serverId,
+            ratingKey: ep.ratingKey,
+            watched: watched,
+            toastLabel: msg
+        )
+        if ok {
+            clearedResumeOffset = false
+            await reloadSeasonsSilently()
+            if !seasons.isEmpty {
+                isWatched = seasons.allSatisfy { $0.allWatched }
+            }
+        }
+    }
+
+    private func handleSetSeasonWatched(_ season: SeasonItem, source: MediaSource, watched: Bool) async {
+        guard !season.ratingKey.isEmpty else { return }
+        let labelTitle = season.title.isEmpty ? "Season \(season.seasonNum)" : season.title
+        let msg = watched
+            ? "Đã đánh dấu đã xem cả \(labelTitle)"
+            : "Đã đánh dấu chưa xem cả \(labelTitle)"
+        let ok = await appState.markWatched(
+            serverId: source.serverId,
+            ratingKey: season.ratingKey,
+            watched: watched,
+            toastLabel: msg
+        )
+        if ok {
+            clearedResumeOffset = false
+            await reloadSeasonsSilently()
+            if !seasons.isEmpty {
+                isWatched = seasons.allSatisfy { $0.allWatched }
+            }
         }
     }
 

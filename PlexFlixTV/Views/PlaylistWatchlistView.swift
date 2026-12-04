@@ -468,6 +468,12 @@ struct PlaylistWatchlistView: View {
                                     _ = await appState.toggleWatchlist(for: target)
                                     await appState.loadWatchlistFeed(force: true)
                                 }
+                            },
+                            onToggleWatched: { target in
+                                Task {
+                                    await appState.toggleItemWatched(target)
+                                    await appState.loadWatchlistFeed(force: true)
+                                }
                             }
                         ) { item in
                             appState.openItem(item)

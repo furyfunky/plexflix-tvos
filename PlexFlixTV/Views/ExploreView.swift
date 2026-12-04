@@ -327,6 +327,9 @@ struct ExploreView: View {
                             },
                             onToggleWatchlist: { item in
                                 Task { _ = await appState.toggleWatchlist(for: item) }
+                            },
+                            onToggleWatched: { item in
+                                Task { await appState.toggleItemWatched(item) }
                             }
                         ) { item in
                             appState.openItem(item)
@@ -360,6 +363,9 @@ struct ExploreView: View {
                                 },
                                 onToggleWatchlist: { target in
                                     Task { _ = await appState.toggleWatchlist(for: target) }
+                                },
+                                onToggleWatched: { target in
+                                    Task { await appState.toggleItemWatched(target) }
                                 }
                             ) { selected in
                                 appState.openItem(selected)

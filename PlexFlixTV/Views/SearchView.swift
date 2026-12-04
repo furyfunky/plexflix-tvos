@@ -241,6 +241,9 @@ struct SearchView: View {
                             onPlayDirect: { appState.playPrimarySource(of: $0) },
                             onToggleWatchlist: { target in
                                 Task { _ = await appState.toggleWatchlist(for: target) }
+                            },
+                            onToggleWatched: { target in
+                                Task { await appState.toggleItemWatched(target) }
                             }
                         ) { selected in
                             appState.openItem(selected)

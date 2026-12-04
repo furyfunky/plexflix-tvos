@@ -280,6 +280,9 @@ struct PersonModalView: View {
                             onToggleWatchlist: { target in
                                 Task { _ = await appState.toggleWatchlist(for: target) }
                             },
+                            onToggleWatched: { target in
+                                Task { await appState.toggleItemWatched(target) }
+                            },
                             onSelect: { selected in
                                 onSelectItem(selected)
                             }

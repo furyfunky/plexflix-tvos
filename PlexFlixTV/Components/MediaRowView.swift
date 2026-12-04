@@ -16,6 +16,7 @@ struct MediaCardView: View {
     var onDismiss: ((MediaCardItem) -> Void)? = nil
     var onPlayDirect: ((MediaCardItem) -> Void)? = nil
     var onToggleWatchlist: ((MediaCardItem) -> Void)? = nil
+    var onToggleWatched: ((MediaCardItem) -> Void)? = nil
     let onSelect: (MediaCardItem) -> Void
 
     private var cardWidth: CGFloat {
@@ -54,8 +55,14 @@ struct MediaCardView: View {
     }
 
     private var progressFraction: CGFloat? {
-        guard let pct = item.progressPct, pct > 0.5 else { return nil }
-        return CGFloat(min(100.0, max(0.0, pct)) / 100.0)
+        let p = item.effectiveProgress
+        guard p > 0.002 else { return nil }
+        return CGFloat(min(1.0, max(0.03, p)))
+    }
+
+    private var hasPlexSource: Bool {
+        item.availability.primary != nil
+            || (item.serverId?.isEmpty == false && item.ratingKey?.isEmpty == false)
     }
 
     var body: some View {
@@ -72,6 +79,23 @@ struct MediaCardView: View {
         }
         .buttonStyle(CinemaCardButtonStyle(cornerRadius: 14, focusScale: isWide ? 1.055 : 1.07))
         .contextMenu {
+            if hasPlexSource, let onToggleWatched {
+                let markLabel: String = {
+                    if contextMode == .continueWatching {
+                        return item.isEpisode == true ? "Đánh dấu đã xem tập này" : "Đánh dấu đã xem"
+                    }
+                    return item.watched == true ? "Đánh dấu chưa xem" : "Đánh dấu đã xem"
+                }()
+                let markIcon = (contextMode != .continueWatching && item.watched == true)
+                    ? "arrow.uturn.backward.circle"
+                    : "checkmark.circle.fill"
+                Button {
+                    onToggleWatched(item)
+                } label: {
+                    Label(markLabel, systemImage: markIcon)
+                }
+            }
+
             if contextMode == .continueWatching, let onRemoveContinue {
                 Button(role: .destructive) {
                     onRemoveContinue(item)
@@ -293,6 +317,7 @@ struct MediaRowView: View {
     var onDismiss: ((MediaCardItem) -> Void)? = nil
     var onPlayDirect: ((MediaCardItem) -> Void)? = nil
     var onToggleWatchlist: ((MediaCardItem) -> Void)? = nil
+    var onToggleWatched: ((MediaCardItem) -> Void)? = nil
     let onSelect: (MediaCardItem) -> Void
 
     @FocusState private var focusedCardId: String?
@@ -354,6 +379,7 @@ struct MediaRowView: View {
                             onDismiss: onDismiss,
                             onPlayDirect: onPlayDirect,
                             onToggleWatchlist: onToggleWatchlist,
+                            onToggleWatched: onToggleWatched,
                             onSelect: onSelect
                         )
                         .focused($focusedCardId, equals: item.id)

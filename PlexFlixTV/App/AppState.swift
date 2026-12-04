@@ -43,6 +43,7 @@ final class AppState: ObservableObject {
     @Published var loadingPlayback: Bool = false
     @Published var showServerSetup: Bool = false
     @Published var exploreRefreshSeq: Int = 0
+    @Published var playbackRefreshSeq: Int = 0
 
     // Toast
     @Published var toast: PFToast? = nil
@@ -272,15 +273,81 @@ final class AppState: ObservableObject {
     func handlePlaybackClosed() {
         lastPlayerClosedAt = Date()
         activePlayback = nil
+        playbackRefreshSeq &+= 1
         if selectedDetailItem == nil {
             requestContentFocus()
         }
         invalidateFeeds()
-        TVTopShelfContentProvider.topShelfContentDidChange()
         Task {
+            // Brief settle so Plex /:/timeline stopped request commits before refreshing Home & Top Shelf
+            try? await Task.sleep(nanoseconds: 450_000_000)
             await loadCurrentFeed(force: true)
             await refreshStatus()
+            TVTopShelfContentProvider.topShelfContentDidChange()
         }
+    }
+
+    @discardableResult
+    func markWatched(serverId: String, ratingKey: String, watched: Bool, toastLabel: String) async -> Bool {
+        guard !serverId.isEmpty, !ratingKey.isEmpty else { return false }
+        do {
+            let res = try await APIClient.shared.setWatched(
+                serverId: serverId,
+                ratingKey: ratingKey,
+                watched: watched
+            )
+            if res.ok == true {
+                invalidateFeeds()
+                TVTopShelfContentProvider.topShelfContentDidChange()
+                showToast(toastLabel)
+                Task {
+                    await loadCurrentFeed(force: true)
+                }
+                return true
+            } else {
+                showToast(res.error ?? "Không thể cập nhật trạng thái xem trên Plex")
+                return false
+            }
+        } catch {
+            showToast("Lỗi cập nhật trạng thái xem: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    func toggleItemWatched(_ item: MediaCardItem, forceWatched: Bool? = nil) async {
+        let targetServerId: String?
+        let targetRatingKey: String?
+
+        if item.isEpisode == true,
+           let sid = item.serverId, !sid.isEmpty,
+           let rk = item.ratingKey, !rk.isEmpty {
+            targetServerId = sid
+            targetRatingKey = rk
+        } else if let p = item.availability.primary {
+            targetServerId = p.serverId
+            targetRatingKey = p.ratingKey
+        } else {
+            targetServerId = item.serverId
+            targetRatingKey = item.ratingKey
+        }
+
+        guard let sid = targetServerId, !sid.isEmpty,
+              let rk = targetRatingKey, !rk.isEmpty else {
+            showToast("Phim chưa có nguồn trên server Plex")
+            return
+        }
+
+        let nextWatched = forceWatched ?? !(item.watched == true)
+        let titleLabel: String
+        if item.isEpisode == true, let epCode = item.episodeCodeBadge {
+            titleLabel = "\(item.title) \(epCode)"
+        } else {
+            titleLabel = item.title
+        }
+        let msg = nextWatched
+            ? "Đã đánh dấu đã xem “\(titleLabel)”"
+            : "Đã đánh dấu chưa xem “\(titleLabel)”"
+        _ = await markWatched(serverId: sid, ratingKey: rk, watched: nextWatched, toastLabel: msg)
     }
 
     // MARK: - Top Shelf Deep-Link Routing (`plexflix://play?...` & `plexflix://detail?...`)

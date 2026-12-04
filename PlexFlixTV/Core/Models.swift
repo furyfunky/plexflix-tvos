@@ -468,10 +468,24 @@ struct MediaCardItem: Codable, Hashable, Identifiable {
         return raw
     }
 
+    var effectiveProgress: Double {
+        let bestOffset = max(viewOffsetMs ?? 0, availability.primary?.viewOffsetMs ?? 0)
+        if watched == true && bestOffset < 5_000 {
+            return 0.0
+        }
+        if let pct = progressPct, pct > 0.1 {
+            return min(1.0, max(0.0, pct / 100.0))
+        }
+        if bestOffset >= 5_000, let dur = durationMs, dur > 0 {
+            return min(1.0, max(0.015, Double(bestOffset) / Double(dur)))
+        }
+        return 0.0
+    }
+
     var hasResumeProgress: Bool {
         let primaryOffset = availability.primary?.viewOffsetMs ?? 0
-        if max(viewOffsetMs ?? 0, primaryOffset) > 15_000 { return true }
-        if let pct = progressPct, pct > 1.0 { return true }
+        if max(viewOffsetMs ?? 0, primaryOffset) >= 5_000 { return true }
+        if effectiveProgress > 0.002 { return true }
         return false
     }
 
@@ -602,8 +616,12 @@ struct MediaCardItem: Codable, Hashable, Identifiable {
             durationMs: (durationMs ?? 0) > 0 ? durationMs : seed.durationMs,
             leafCount: (leafCount ?? 0) > 0 ? leafCount : seed.leafCount,
             watched: watched ?? seed.watched,
-            viewOffsetMs: (viewOffsetMs ?? 0) > 0 ? viewOffsetMs : seed.viewOffsetMs,
-            progressPct: (progressPct ?? 0) > 0 ? progressPct : seed.progressPct,
+            viewOffsetMs: (watched == true && (viewOffsetMs ?? 0) < 5_000)
+                ? 0
+                : ((viewOffsetMs ?? 0) > 0 ? viewOffsetMs : seed.viewOffsetMs),
+            progressPct: (watched == true && (viewOffsetMs ?? 0) < 5_000)
+                ? 0
+                : ((progressPct ?? 0) > 0 ? progressPct : seed.progressPct),
             poster: poster.isEmpty ? seed.poster : poster,
             backdrop: backdrop.isEmpty ? seed.backdrop : backdrop,
             episodeThumb: (episodeThumb?.isEmpty == false) ? episodeThumb : seed.episodeThumb,
@@ -784,9 +802,10 @@ struct EpisodeItem: Codable, Hashable, Identifiable {
     }
 
     var computedProgress: Double {
-        if let p = progressPct, p > 0 { return min(1.0, p / 100.0) }
-        guard durationMs > 0, viewOffsetMs > 0 else { return 0 }
-        return min(1.0, Double(viewOffsetMs) / Double(durationMs))
+        if watched && viewOffsetMs < 5_000 { return 0 }
+        if let p = progressPct, p > 0.1 { return min(1.0, p / 100.0) }
+        guard durationMs > 0, viewOffsetMs >= 5_000 else { return 0 }
+        return min(1.0, max(0.015, Double(viewOffsetMs) / Double(durationMs)))
     }
 }
 
@@ -797,6 +816,14 @@ struct SeasonItem: Codable, Hashable, Identifiable {
     let seasonNum: Int
     let episodeCount: Int
     let episodes: [EpisodeItem]
+
+    var watchedCount: Int {
+        episodes.filter { $0.watched }.count
+    }
+
+    var allWatched: Bool {
+        !episodes.isEmpty && episodes.allSatisfy { $0.watched }
+    }
 
     enum CodingKeys: String, CodingKey {
         case ratingKey = "rating_key"

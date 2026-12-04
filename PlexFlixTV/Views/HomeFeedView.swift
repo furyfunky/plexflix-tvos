@@ -39,14 +39,14 @@ struct HomeFeedView: View {
                         if !nonEmptyRows.isEmpty {
                             LazyVStack(alignment: .leading, spacing: 26) {
                                 ForEach(Array(nonEmptyRows.enumerated()), id: \.element.id) { idx, row in
-                                    let isContinueRow = (row.isContinue == true || row.id == "continue_watching")
+                                    let isContinueRow = (row.isContinue == true || row.id.hasPrefix("continue_watching"))
                                     let isWatchlistRow = (row.id == "watchlist" || row.id == "wl_avail" || row.id == "wl_missing")
                                     let isForYouRow = (row.id == "for_you" || row.id == "for_you_movies")
                                     let menuMode: CardContextMenuMode = isContinueRow
                                         ? .continueWatching
                                         : (isWatchlistRow ? .plain : .dismissible)
                                     let rowHint: String? = isContinueRow
-                                        ? "Giữ OK để xoá / tuỳ chọn"
+                                        ? "Giữ OK để đánh dấu đã xem / xoá"
                                         : (isForYouRow ? "Giữ OK để đổi phim khác" : nil)
 
                                     MediaRowView(
@@ -70,6 +70,11 @@ struct HomeFeedView: View {
                                         onToggleWatchlist: { item in
                                             Task {
                                                 _ = await appState.toggleWatchlist(for: item)
+                                            }
+                                        },
+                                        onToggleWatched: { item in
+                                            Task {
+                                                await appState.toggleItemWatched(item, forceWatched: isContinueRow ? true : nil)
                                             }
                                         }
                                     ) { item in
