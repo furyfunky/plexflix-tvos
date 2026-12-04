@@ -313,6 +313,7 @@ struct PlayerScreenView: View {
         case subBtn
         case audioBtn
         case episodesBtn
+        case nextEpMenuBtn
         case optionsBtn
         case nextEpPlayBtn
         case nextEpCancelBtn
@@ -489,7 +490,7 @@ struct PlayerScreenView: View {
             }
 
             // Next Episode 10s Countdown Card (bottom-right)
-            if vm.showNextEpisodeCountdown, vm.activeSheet == nil, let nextEp = vm.playbackInfo.nextEpisode {
+            if vm.showNextEpisodeCountdown, vm.activeSheet == nil, let nextEp = vm.resolvedNextEpisode {
                 VStack {
                     Spacer()
                     HStack {
@@ -571,7 +572,7 @@ struct PlayerScreenView: View {
             if newTarget == .dismissMenuUp && vm.showControlMenu && vm.activeSheet == nil {
                 let cameFromMenuBar: Bool = {
                     switch oldTarget {
-                    case .playPauseBtn, .subBtn, .audioBtn, .episodesBtn, .optionsBtn:
+                    case .playPauseBtn, .subBtn, .audioBtn, .episodesBtn, .nextEpMenuBtn, .optionsBtn:
                         return true
                     default:
                         return false
@@ -591,7 +592,7 @@ struct PlayerScreenView: View {
             }
             if vm.showControlMenu && vm.activeSheet == nil {
                 switch newTarget {
-                case .playPauseBtn, .subBtn, .audioBtn, .episodesBtn, .optionsBtn:
+                case .playPauseBtn, .subBtn, .audioBtn, .episodesBtn, .nextEpMenuBtn, .optionsBtn:
                     if let t = newTarget { lastMenuFocus = t }
                     vm.scheduleControlMenuAutoHide()
                 default:
@@ -964,7 +965,7 @@ struct PlayerScreenView: View {
                     .focusable(vm.activeSheet == nil)
                     .focused($focusTarget, equals: .dismissMenuUp)
 
-                HStack(spacing: 22) {
+                HStack(spacing: 18) {
                     Button {
                         vm.togglePlayPause()
                         vm.scheduleControlMenuAutoHide()
@@ -1004,6 +1005,19 @@ struct PlayerScreenView: View {
                         }
                         .buttonStyle(CinemaPlayerPillButtonStyle())
                         .focused($focusTarget, equals: .episodesBtn)
+                    }
+
+                    if let nextEp = vm.resolvedNextEpisode {
+                        Button {
+                            vm.playNextEpisodeFromMenu()
+                        } label: {
+                            Label(
+                                nextEp.episodeNum > 0 ? "Tập sau (E\(nextEp.episodeNum))" : "Tập sau",
+                                systemImage: "forward.end.fill"
+                            )
+                        }
+                        .buttonStyle(CinemaPlayerPillButtonStyle())
+                        .focused($focusTarget, equals: .nextEpMenuBtn)
                     }
 
                     Button {

@@ -1914,15 +1914,38 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         switchToTarget(serverId: alt.serverId, ratingKey: alt.ratingKey, keepPosition: true)
     }
 
+    var resolvedNextEpisode: EpisodeItem? {
+        if let direct = playbackInfo.nextEpisode {
+            return direct
+        }
+        let eps = playbackInfo.seasonEpisodes
+        guard eps.count > 1,
+              let curIdx = eps.firstIndex(where: { $0.ratingKey == playbackInfo.ratingKey }),
+              curIdx + 1 < eps.count else {
+            return nil
+        }
+        return eps[curIdx + 1]
+    }
+
     func switchToEpisode(_ ep: EpisodeItem) {
         closeControlMenu()
         switchToTarget(serverId: ep.serverId, ratingKey: ep.ratingKey, keepPosition: false)
     }
 
+    func playNextEpisodeFromMenu() {
+        guard let next = resolvedNextEpisode else { return }
+        closeControlMenu()
+        nextEpisodeTask?.cancel()
+        showNextEpisodeCountdown = false
+        let epLabel = next.episodeNum > 0 ? "Tập \(next.episodeNum)" : (next.title.isEmpty ? "tập sau" : next.title)
+        showPlayerToast("Đang chuyển sang \(epLabel)…")
+        switchToTarget(serverId: next.serverId, ratingKey: next.ratingKey, keepPosition: false)
+    }
+
     func playNextEpisodeNow() {
         nextEpisodeTask?.cancel()
         showNextEpisodeCountdown = false
-        guard let next = playbackInfo.nextEpisode else { return }
+        guard let next = resolvedNextEpisode else { return }
         switchToTarget(serverId: next.serverId, ratingKey: next.ratingKey, keepPosition: false)
     }
 
@@ -1934,7 +1957,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     private func maybeStartNextEpisodeCountdown() {
         let ud = UserDefaults.standard
         let autoNextEnabled = ud.object(forKey: PFPrefsKey.autoPlayNext) == nil ? true : ud.bool(forKey: PFPrefsKey.autoPlayNext)
-        guard autoNextEnabled, playbackInfo.nextEpisode != nil else { return }
+        guard autoNextEnabled, resolvedNextEpisode != nil else { return }
         nextEpisodeTask?.cancel()
         nextEpisodeCountdownSec = 10
         showNextEpisodeCountdown = true
