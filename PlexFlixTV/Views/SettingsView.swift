@@ -71,7 +71,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.horizontal, 56)
-            .padding(.top, 32)
+            .padding(.top, 48)
             .padding(.bottom, 80)
         }
         .background(PFTheme.bg.ignoresSafeArea())

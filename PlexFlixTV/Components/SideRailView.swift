@@ -12,7 +12,7 @@ struct SideRailView: View {
     }
 
     private var railWidth: CGFloat {
-        isExpanded ? 276 : 92
+        isExpanded ? 260 : 88
     }
 
     private func isSectionActive(_ section: AppSection) -> Bool {
@@ -40,31 +40,31 @@ struct SideRailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             brandHeader
-                .padding(.top, 38)
+                .padding(.top, 44)
                 .padding(.bottom, 26)
 
             // Main navigation items
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(AppSection.mainRailItems) { section in
                     railNavButton(section: section)
                 }
             }
 
-            Spacer(minLength: 18)
+            Spacer(minLength: 16)
 
             // Subtle divider separating main rail from footer utilities
             Rectangle()
                 .fill(PFTheme.border)
                 .frame(height: 1)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
 
             // Footer utility items: Tasks + Settings
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 tasksFooterButton
                 settingsFooterButton
             }
-            .padding(.bottom, 34)
+            .padding(.bottom, 38)
         }
         .frame(width: railWidth, alignment: .leading)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -137,7 +137,7 @@ struct SideRailView: View {
                 .transition(.opacity.combined(with: .move(edge: .leading)))
             }
         }
-        .padding(.leading, 24)
+        .padding(.leading, 22)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -163,8 +163,8 @@ struct SideRailView: View {
                         Spacer(minLength: 0)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(RailItemButtonStyle(isActive: active))
@@ -246,8 +246,8 @@ struct SideRailView: View {
                             .shadow(color: ser7DotColor.opacity(0.7), radius: 4)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(RailItemButtonStyle(isActive: active))
@@ -291,8 +291,8 @@ struct SideRailView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(RailItemButtonStyle(isActive: active))
@@ -304,7 +304,7 @@ struct SideRailView: View {
     private func activeIndicatorBar(active: Bool) -> some View {
         Capsule(style: .continuous)
             .fill(active ? PFTheme.accent : Color.clear)
-            .frame(width: 4, height: 28)
+            .frame(width: 3.5, height: 26)
             .padding(.leading, 3)
     }
 }

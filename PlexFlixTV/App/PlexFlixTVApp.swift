@@ -71,8 +71,8 @@ struct RootContainerView: View {
                                 Spacer(minLength: 0)
                                 FloatingAvailBarView()
                             }
-                            .padding(.top, 22)
-                            .padding(.trailing, 48)
+                            .padding(.top, 38)
+                            .padding(.trailing, 52)
                             .focusSection()
                             .zIndex(20)
                         }
@@ -81,6 +81,7 @@ struct RootContainerView: View {
                     .focusSection()
                     .prefersDefaultFocus(true, in: rootFocusNamespace)
                 }
+                .ignoresSafeArea()
                 .focusScope(rootFocusNamespace)
                 .disabled(appState.selectedDetailItem != nil || appState.selectedPerson != nil || appState.loadingPlayback)
             } else if appState.discoveringServer {
@@ -104,6 +105,7 @@ struct RootContainerView: View {
                         appState.requestContentFocus()
                     }
                 }
+                .ignoresSafeArea()
                 .disabled(appState.selectedPerson != nil)
                 .transition(.opacity)
                 .zIndex(60)
@@ -121,6 +123,7 @@ struct RootContainerView: View {
                         appState.selectedDetailItem = selected
                     }
                 )
+                .ignoresSafeArea()
                 .transition(.opacity)
                 .zIndex(65)
             }

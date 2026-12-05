@@ -46,7 +46,7 @@ struct TaskCenterView: View {
                 jobsListSection
             }
             .padding(.horizontal, 58)
-            .padding(.top, 38)
+            .padding(.top, 48)
             .padding(.bottom, 80)
         }
         .background(PFTheme.bg.ignoresSafeArea())

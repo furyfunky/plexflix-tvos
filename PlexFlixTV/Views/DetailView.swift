@@ -246,7 +246,7 @@ struct DetailView: View {
                     .buttonStyle(CinemaGlassButtonStyle(tint: PFTheme.textPrimary, cornerRadius: 24, horizontalPadding: 22, verticalPadding: 12))
                     .focused($focusedControl, equals: .closeButton)
                 }
-                .padding(.top, 36)
+                .padding(.top, 44)
                 .padding(.horizontal, 68)
                 Spacer()
             }
