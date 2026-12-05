@@ -401,18 +401,21 @@ final class APIClient {
         sync: PlexSyncInfo,
         state: String,
         timeMs: Int64,
-        durationMs: Int64
+        durationMs: Int64,
+        allowScrobble: Bool = true
     ) async {
         guard !sync.timelineUrl.isEmpty, !sync.token.isEmpty else { return }
         guard var comps = URLComponents(string: sync.timelineUrl) else { return }
+        let reachedEnd = durationMs > 0 && Double(timeMs) / Double(durationMs) >= 0.90
+        let timelineTimeMs: Int64 = (reachedEnd && state == "stopped") ? 0 : max(0, timeMs)
         comps.queryItems = [
             URLQueryItem(name: "ratingKey", value: sync.ratingKey),
             URLQueryItem(name: "key", value: "/library/metadata/\(sync.ratingKey)"),
             URLQueryItem(name: "identifier", value: "com.plexapp.plugins.library"),
             URLQueryItem(name: "state", value: state),
-            URLQueryItem(name: "time", value: String(max(0, timeMs))),
+            URLQueryItem(name: "time", value: String(timelineTimeMs)),
             URLQueryItem(name: "duration", value: String(max(0, durationMs))),
-            URLQueryItem(name: "playbackTime", value: String(max(0, timeMs)))
+            URLQueryItem(name: "playbackTime", value: String(timelineTimeMs))
         ]
         if let url = comps.url {
             var req = URLRequest(url: url)
@@ -426,7 +429,7 @@ final class APIClient {
             _ = try? await directPlexSession.data(for: req)
         }
 
-        if durationMs > 0, Double(timeMs) / Double(durationMs) >= 0.90,
+        if allowScrobble, reachedEnd,
            !sync.scrobbleUrl.isEmpty,
            var sComps = URLComponents(string: sync.scrobbleUrl) {
             sComps.queryItems = [

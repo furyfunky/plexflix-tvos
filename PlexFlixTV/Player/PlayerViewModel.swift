@@ -304,8 +304,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     private var dismissedMarkerIds: Set<String> = []
     private var lastSkipMarkerDate: Date = .distantPast
 
-    // Progress Sync throttling
+    // Progress Sync throttling & once-per-playback auto-scrobble guard
     private var lastProgressSyncDate: Date = .distantPast
+    private var didAutoScrobbleCurrentMedia: Bool = false
 
     // Netflix-grade Trickplay Store (compressed JPEGs in RAM for whole video + 180-slot decoded UIImage LRU)
     private let thumbCache: NSCache<NSString, UIImage> = {
@@ -2179,6 +2180,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
 
                 let previousMemory = self.trackPrefsMemory
                 self.playbackInfo = newInfo
+                self.didAutoScrobbleCurrentMedia = false
                 self.useProxyFallback = false
                 self.useCompatRemuxFallback = false
                 self.selectedAudioOrdinal = 0
@@ -2284,22 +2286,23 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         let posSec = max(0.0, timeOverrideSec ?? currentTimeSec)
         let timeMs = Int64((posSec * 1000.0).rounded())
         let durMs = Int64((max(1.0, durationSec) * 1000.0).rounded())
+        let ratio = durMs > 0 ? (Double(timeMs) / Double(durMs)) : 0.0
+        if ratio < 0.85 {
+            didAutoScrobbleCurrentMedia = false
+        }
+        let allowFallbackScrobble = !didAutoScrobbleCurrentMedia
+        if ratio >= 0.90 {
+            didAutoScrobbleCurrentMedia = true
+        }
+
         let sid = playbackInfo.serverId
         let rk = playbackInfo.ratingKey
         let syncInfo = playbackInfo.plexSync
         let clockStr = PFFormat.clock(posSec)
 
         Task { [weak self] in
-            if let syncInfo {
-                Task.detached(priority: .utility) {
-                    await APIClient.shared.syncDirectToPlex(
-                        sync: syncInfo,
-                        state: state,
-                        timeMs: timeMs,
-                        durationMs: durMs
-                    )
-                }
-            }
+            // Single authoritative LAN backend sync (eliminates duplicate Plex sessions & timeline/scrobble races);
+            // fall back to direct-to-Plex only if backend is unreachable or returns ok != true.
             let res = try? await APIClient.shared.reportProgress(
                 serverId: sid,
                 ratingKey: rk,
@@ -2307,7 +2310,20 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
                 timeMs: timeMs,
                 durationMs: durMs
             )
-            self?.lastSyncLabel = (res?.ok == true) ? "OK @ \(clockStr)" : "Đã gửi @ \(clockStr)"
+            if res?.ok == true {
+                self?.lastSyncLabel = "OK @ \(clockStr)"
+            } else {
+                if let syncInfo {
+                    await APIClient.shared.syncDirectToPlex(
+                        sync: syncInfo,
+                        state: state,
+                        timeMs: timeMs,
+                        durationMs: durMs,
+                        allowScrobble: allowFallbackScrobble
+                    )
+                }
+                self?.lastSyncLabel = "Đã gửi @ \(clockStr)"
+            }
         }
     }
 

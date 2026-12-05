@@ -742,6 +742,7 @@ struct EpisodeItem: Codable, Hashable, Identifiable {
     let durationMs: Int64
     let viewOffsetMs: Int64
     let viewCount: Int?
+    let lastViewedAt: Int64?
     let progressPct: Double?
     let watched: Bool
     let resolution: String?
@@ -760,6 +761,7 @@ struct EpisodeItem: Codable, Hashable, Identifiable {
         case durationMs = "duration_ms"
         case viewOffsetMs = "view_offset_ms"
         case viewCount = "view_count"
+        case lastViewedAt = "last_viewed_at"
         case progressPct = "progress_pct"
         case watched, resolution
         case is4k = "is_4k"
@@ -779,6 +781,7 @@ struct EpisodeItem: Codable, Hashable, Identifiable {
         durationMs = (try? c.decode(Int64.self, forKey: .durationMs)) ?? 0
         viewOffsetMs = (try? c.decode(Int64.self, forKey: .viewOffsetMs)) ?? 0
         viewCount = try? c.decode(Int.self, forKey: .viewCount)
+        lastViewedAt = try? c.decode(Int64.self, forKey: .lastViewedAt)
         progressPct = try? c.decode(Double.self, forKey: .progressPct)
         watched = (try? c.decode(Bool.self, forKey: .watched)) ?? false
         resolution = try? c.decode(String.self, forKey: .resolution)

@@ -56,22 +56,51 @@ struct DetailView: View {
         return seasons[selectedSeasonIdx]
     }
 
-    private var activeInProgressEpisode: EpisodeItem? {
-        if let ep = currentSeason?.episodes.first(where: { $0.viewOffsetMs >= 5_000 }) {
-            return ep
+    private static func bestInProgressEpisode(in episodes: [EpisodeItem]) -> EpisodeItem? {
+        let candidates = episodes.filter { $0.viewOffsetMs >= 5_000 }
+        return candidates.max { lhs, rhs in
+            let lhsUnwatched = (lhs.viewCount ?? 0) == 0 ? 1 : 0
+            let rhsUnwatched = (rhs.viewCount ?? 0) == 0 ? 1 : 0
+            if lhsUnwatched != rhsUnwatched { return lhsUnwatched < rhsUnwatched }
+
+            let lhsTs = lhs.lastViewedAt ?? 0
+            let rhsTs = rhs.lastViewedAt ?? 0
+            if lhsTs != rhsTs { return lhsTs < rhsTs }
+
+            if lhs.seasonNum != rhs.seasonNum { return lhs.seasonNum < rhs.seasonNum }
+            return lhs.episodeNum < rhs.episodeNum
         }
-        for season in seasons {
-            if let ep = season.episodes.first(where: { $0.viewOffsetMs >= 5_000 }) {
-                return ep
-            }
+    }
+
+    private var activeInProgressEpisode: EpisodeItem? {
+        let allEpisodes = seasons.flatMap { $0.episodes }
+        if let best = Self.bestInProgressEpisode(in: allEpisodes) {
+            return best
         }
         return nil
     }
 
+    private var nextUnwatchedEpisode: EpisodeItem? {
+        if let ep = currentSeason?.episodes.first(where: { !$0.watched }) {
+            return ep
+        }
+        for season in seasons {
+            if let ep = season.episodes.first(where: { !$0.watched }) {
+                return ep
+            }
+        }
+        return currentSeason?.episodes.first ?? seasons.first?.episodes.first
+    }
+
     private var resumeMs: Int64 {
         if clearedResumeOffset { return 0 }
-        if detailItem.isShow, let ep = activeInProgressEpisode {
-            return ep.viewOffsetMs
+        if detailItem.isShow {
+            if let ep = activeInProgressEpisode {
+                return ep.viewOffsetMs
+            }
+            if !seasons.isEmpty {
+                return 0
+            }
         }
         if let srcOffset = selectedSource?.viewOffsetMs, srcOffset > 0 {
             return srcOffset
@@ -349,8 +378,25 @@ struct DetailView: View {
             // Zone 1: Primary Playback or Watchlist CTA
             HStack(spacing: 14) {
                 if let src = selectedSource {
-                    let targetServerId = (detailItem.isShow ? activeInProgressEpisode?.serverId : nil) ?? src.serverId
-                    let targetRatingKey = (detailItem.isShow ? activeInProgressEpisode?.ratingKey : nil) ?? src.ratingKey
+                    let targetEp: EpisodeItem? = detailItem.isShow
+                        ? (activeInProgressEpisode ?? nextUnwatchedEpisode)
+                        : nil
+                    let targetServerId = targetEp?.serverId ?? src.serverId
+                    let fallbackShowKey = (src.showRatingKey?.isEmpty == false) ? src.showRatingKey! : src.ratingKey
+                    let targetRatingKey = targetEp?.ratingKey ?? (detailItem.isShow ? fallbackShowKey : src.ratingKey)
+                    let primaryLabel: String = {
+                        if hasResume {
+                            let clock = PFFormat.clock(Double(resumeMs) / 1000.0)
+                            if let ep = activeInProgressEpisode {
+                                return "Tiếp tục T\(ep.episodeNum) (\(clock))"
+                            }
+                            return "Tiếp tục (\(clock))"
+                        }
+                        if let ep = targetEp, detailItem.isShow {
+                            return "Phát Tập \(ep.episodeNum)"
+                        }
+                        return "Phát Direct Play"
+                    }()
                     Button {
                         Task {
                             await appState.startPlayback(serverId: targetServerId, ratingKey: targetRatingKey, startFromZero: false)
@@ -359,11 +405,7 @@ struct DetailView: View {
                         HStack(spacing: 12) {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 22, weight: .bold))
-                            Text(
-                                hasResume
-                                    ? "Tiếp tục (\(PFFormat.clock(Double(resumeMs) / 1000.0)))"
-                                    : "Phát Direct Play"
-                            )
+                            Text(primaryLabel)
                         }
                     }
                     .buttonStyle(CinemaPrimaryButtonStyle())
@@ -864,7 +906,7 @@ struct DetailView: View {
     }
 
     private func preferredScrollEpisodeId(in season: SeasonItem) -> String? {
-        if let inProgress = season.episodes.first(where: { $0.viewOffsetMs >= 5_000 }) {
+        if let inProgress = Self.bestInProgressEpisode(in: season.episodes) {
             return inProgress.id
         }
         if let epNum = initialItem.episodeNum,
