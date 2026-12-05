@@ -284,17 +284,19 @@ struct DetailView: View {
                 badgePill(
                     text: "Có sẵn",
                     icon: "checkmark.circle.fill",
-                    fg: PFTheme.green,
-                    bg: PFTheme.green.opacity(0.18),
-                    border: PFTheme.green.opacity(0.45)
+                    iconColor: PFTheme.green,
+                    fg: PFTheme.textPrimary,
+                    bg: Color.white.opacity(0.10),
+                    border: Color.white.opacity(0.18)
                 )
             } else {
                 badgePill(
                     text: "Chưa có",
                     icon: "clock.fill",
-                    fg: PFTheme.amber,
-                    bg: PFTheme.amber.opacity(0.18),
-                    border: PFTheme.amber.opacity(0.45)
+                    iconColor: PFTheme.amber,
+                    fg: PFTheme.textSecondary,
+                    bg: Color.white.opacity(0.08),
+                    border: Color.white.opacity(0.16)
                 )
             }
 
@@ -302,9 +304,9 @@ struct DetailView: View {
                 badgePill(
                     text: detailItem.availability.isHdr == true ? "4K HDR" : "4K",
                     icon: nil,
-                    fg: .black,
-                    bg: PFTheme.gold,
-                    border: PFTheme.gold
+                    fg: PFTheme.gold,
+                    bg: Color.white.opacity(0.10),
+                    border: PFTheme.gold.opacity(0.42)
                 )
             }
 
@@ -312,9 +314,10 @@ struct DetailView: View {
                 badgePill(
                     text: String(format: "%.1f", detailItem.effectiveRating),
                     icon: "star.fill",
-                    fg: PFTheme.gold,
-                    bg: PFTheme.gold.opacity(0.16),
-                    border: PFTheme.gold.opacity(0.40)
+                    iconColor: PFTheme.gold,
+                    fg: PFTheme.textPrimary,
+                    bg: Color.white.opacity(0.09),
+                    border: Color.white.opacity(0.16)
                 )
             }
 
@@ -363,7 +366,7 @@ struct DetailView: View {
                             )
                         }
                     }
-                    .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent))
+                    .buttonStyle(CinemaPrimaryButtonStyle())
                     .focused($focusedControl, equals: .primaryAction)
 
                     if hasResume {
@@ -388,7 +391,7 @@ struct DetailView: View {
                             Text(inWatchlist ? "Đã lưu" : "Lưu Watchlist")
                         }
                     }
-                    .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.plex))
+                    .buttonStyle(CinemaPrimaryButtonStyle())
                     .focused($focusedControl, equals: .primaryAction)
                 }
             }
@@ -396,7 +399,7 @@ struct DetailView: View {
             if let src = selectedSource {
                 actionDivider
 
-                // Zone 2: Quick toggles (Watchlist, Playlist, Watched)
+                // Zone 2: Quick toggles (Watchlist, Playlist, Watched, Dismiss)
                 HStack(spacing: 12) {
                     Button {
                         Task { await handleToggleWatchlist() }
@@ -409,7 +412,7 @@ struct DetailView: View {
                         CinemaGlassButtonStyle(
                             tint: inWatchlist ? PFTheme.gold : PFTheme.textPrimary,
                             isSelected: inWatchlist,
-                            activeFill: PFTheme.plex.opacity(0.32),
+                            activeFill: Color.white.opacity(0.16),
                             cornerRadius: 14,
                             horizontalPadding: 18,
                             verticalPadding: 15
@@ -443,7 +446,7 @@ struct DetailView: View {
                         CinemaGlassButtonStyle(
                             tint: isWatched ? PFTheme.green : PFTheme.textPrimary,
                             isSelected: isWatched,
-                            activeFill: PFTheme.greenSolid.opacity(0.30),
+                            activeFill: Color.white.opacity(0.16),
                             cornerRadius: 14,
                             horizontalPadding: 18,
                             verticalPadding: 15
@@ -461,7 +464,7 @@ struct DetailView: View {
                     }
                     .buttonStyle(
                         CinemaGlassButtonStyle(
-                            tint: Color(hex: 0xFCA5A5),
+                            tint: PFTheme.textSecondary,
                             cornerRadius: 14,
                             horizontalPadding: 18,
                             verticalPadding: 15
@@ -472,7 +475,7 @@ struct DetailView: View {
 
                 actionDivider
 
-                // Zone 3: Studio Pills (NAS Download & Ser7 Voiceover)
+                // Zone 3: Studio Pills (NAS Download & Ser7 Voiceover — calm frosted glass)
                 HStack(spacing: 14) {
                     Button {
                         openJobSheet(mode: "download", source: src, seasonNum: currentSeason?.seasonNum, episode: nil)
@@ -480,14 +483,15 @@ struct DetailView: View {
                         HStack(spacing: 10) {
                             Image(systemName: isOnNas ? "checkmark.circle.fill" : "arrow.down.circle.fill")
                                 .font(.system(size: 22, weight: .semibold))
+                                .foregroundColor(isOnNas ? PFTheme.green : PFTheme.nas)
                             Text(isOnNas ? "Trên NAS" : "Tải NAS")
                         }
                     }
                     .buttonStyle(
                         CinemaGlassButtonStyle(
-                            tint: isOnNas ? PFTheme.green : PFTheme.nas,
+                            tint: PFTheme.textPrimary,
                             isSelected: isOnNas,
-                            activeFill: PFTheme.greenSolid.opacity(0.28),
+                            activeFill: Color.white.opacity(0.14),
                             cornerRadius: 14,
                             horizontalPadding: 22,
                             verticalPadding: 15
@@ -500,16 +504,16 @@ struct DetailView: View {
                         HStack(spacing: 10) {
                             Image(systemName: "mic.fill")
                                 .font(.system(size: 22, weight: .semibold))
+                                .foregroundColor(PFTheme.dub)
                             Text("Thuyết minh")
                             Circle()
                                 .fill(ser7DotColor)
-                                .frame(width: 11, height: 11)
-                                .shadow(color: ser7DotColor.opacity(0.75), radius: 5)
+                                .frame(width: 9, height: 9)
                         }
                     }
                     .buttonStyle(
                         CinemaGlassButtonStyle(
-                            tint: PFTheme.dub,
+                            tint: PFTheme.textPrimary,
                             cornerRadius: 14,
                             horizontalPadding: 22,
                             verticalPadding: 15
@@ -619,10 +623,10 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) {
                     Image(systemName: "server.rack")
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(PFTheme.green)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundColor(PFTheme.textMuted)
                     Text("Chọn nguồn Direct Play (\(sources.count) server)")
-                        .font(.system(size: 23, weight: .bold))
+                        .font(.system(size: 22, weight: .semibold))
                         .foregroundColor(PFTheme.textPrimary)
                 }
 
@@ -636,40 +640,37 @@ struct DetailView: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: isSel ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 18, weight: .bold))
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundColor(isSel ? PFTheme.green : PFTheme.textMuted)
                                     Text(src.serverName)
-                                        .font(.system(size: 21, weight: .bold))
+                                        .font(.system(size: 20, weight: .bold))
 
                                     if let sec = src.sectionTitle, !sec.isEmpty {
                                         Text("· \(sec)")
                                             .font(.system(size: 18, weight: .medium))
-                                            .opacity(0.82)
+                                            .opacity(0.78)
                                     }
 
                                     if let res = src.resolution, !res.isEmpty {
                                         Text(src.isHdr == true ? "\(res.uppercased()) HDR" : res.uppercased())
-                                            .font(.system(size: 15, weight: .heavy))
-                                            .foregroundColor(.black)
-                                            .padding(.horizontal, 9)
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundColor(PFTheme.gold)
+                                            .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
-                                            .background(Capsule().fill(PFTheme.gold))
+                                            .background(Capsule().fill(Color.white.opacity(0.10)))
+                                            .overlay(Capsule().strokeBorder(PFTheme.gold.opacity(0.42), lineWidth: 1))
                                     } else if src.is4k == true {
                                         Text(src.isHdr == true ? "4K HDR" : "4K")
-                                            .font(.system(size: 15, weight: .heavy))
-                                            .foregroundColor(.black)
-                                            .padding(.horizontal, 9)
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundColor(PFTheme.gold)
+                                            .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
-                                            .background(Capsule().fill(PFTheme.gold))
+                                            .background(Capsule().fill(Color.white.opacity(0.10)))
+                                            .overlay(Capsule().strokeBorder(PFTheme.gold.opacity(0.42), lineWidth: 1))
                                     }
                                 }
                             }
-                            .buttonStyle(
-                                CinemaChipButtonStyle(
-                                    isSelected: isSel,
-                                    activeColor: PFTheme.greenSolid,
-                                    activeTextColor: .white
-                                )
-                            )
+                            .buttonStyle(CinemaChipButtonStyle(isSelected: isSel))
                         }
                     }
                     .padding(.vertical, 10)
@@ -680,14 +681,10 @@ struct DetailView: View {
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(PFTheme.bgElevated)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(PFTheme.green.opacity(0.06))
-                    )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(PFTheme.green.opacity(0.42), lineWidth: 1.5)
+                    .strokeBorder(PFTheme.border, lineWidth: 1)
             )
             .focusSection()
         } else if !detailItem.availability.available {
@@ -896,13 +893,7 @@ struct DetailView: View {
                         } label: {
                             Text(chipLabel)
                         }
-                        .buttonStyle(
-                            CinemaChipButtonStyle(
-                                isSelected: idx == selectedSeasonIdx,
-                                activeColor: PFTheme.accent,
-                                activeTextColor: .white
-                            )
-                        )
+                        .buttonStyle(CinemaChipButtonStyle(isSelected: idx == selectedSeasonIdx))
                         .contextMenu {
                             if let src = selectedSource {
                                 if !season.ratingKey.isEmpty {
@@ -1038,11 +1029,12 @@ struct DetailView: View {
 
                             if ep.is4k == true {
                                 Text("4K")
-                                    .font(.system(size: 15, weight: .black))
-                                    .foregroundColor(.black)
+                                    .font(.system(size: 13, weight: .heavy))
+                                    .foregroundColor(PFTheme.gold)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
-                                    .background(PFTheme.gold, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .background(Color.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(PFTheme.gold.opacity(0.45), lineWidth: 1))
                             }
 
                             if ep.watched {
@@ -1443,7 +1435,7 @@ struct DetailView: View {
                                         Text(busyPlaylist ? "Đang tạo..." : "Tạo & Thêm")
                                     }
                                 }
-                                .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent))
+                                .buttonStyle(CinemaPrimaryButtonStyle())
                                 .disabled(busyPlaylist || newPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 .opacity(busyPlaylist || newPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
                             }
@@ -1470,20 +1462,21 @@ struct DetailView: View {
 
     // MARK: - Badge Helpers
 
-    private func badgePill(text: String, icon: String?, fg: Color, bg: Color, border: Color) -> some View {
+    private func badgePill(text: String, icon: String?, iconColor: Color? = nil, fg: Color, bg: Color, border: Color) -> some View {
         HStack(spacing: 6) {
             if let icon {
                 Image(systemName: icon)
                     .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(iconColor ?? fg)
             }
             Text(text)
-                .font(.system(size: 16, weight: .heavy))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(fg)
         }
-        .foregroundColor(fg)
         .padding(.horizontal, 13)
         .padding(.vertical, 6)
         .background(Capsule().fill(bg))
-        .overlay(Capsule().strokeBorder(border, lineWidth: 1.2))
+        .overlay(Capsule().strokeBorder(border, lineWidth: 1))
     }
 
     private func metaBadge(_ text: String) -> some View {

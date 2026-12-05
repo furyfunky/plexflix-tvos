@@ -190,45 +190,55 @@ struct HeroBannerView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(PFTheme.green)
                     Text("Có sẵn")
-                        .font(.system(size: 16, weight: .heavy))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(PFTheme.textPrimary)
                 }
-                .foregroundColor(.white)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 6)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(PFTheme.greenSolid.opacity(0.92))
+                        .fill(Color.white.opacity(0.10))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
                 )
             } else {
                 HStack(spacing: 6) {
                     Image(systemName: "clock.fill")
                         .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(PFTheme.amber)
                     Text("Chưa có")
-                        .font(.system(size: 16, weight: .heavy))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(PFTheme.textSecondary)
                 }
-                .foregroundColor(PFTheme.amber)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 6)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(PFTheme.bgElevated.opacity(0.84))
+                        .fill(Color.white.opacity(0.08))
                 )
                 .overlay(
                     Capsule(style: .continuous)
-                        .strokeBorder(PFTheme.amber.opacity(0.85), lineWidth: 1.5)
+                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
                 )
             }
 
             if item.availability.is4k {
                 Text(item.availability.isHdr == true ? "4K HDR" : "4K")
-                    .font(.system(size: 15, weight: .black))
-                    .foregroundColor(Color(hex: 0x090B10))
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(PFTheme.gold)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(PFTheme.goldGradient)
+                            .fill(Color.white.opacity(0.10))
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(PFTheme.gold.opacity(0.42), lineWidth: 1)
                     )
             }
         }
@@ -335,7 +345,7 @@ struct HeroBannerView: View {
                         Text(isSaved ? "Đã lưu" : "Lưu Watchlist")
                     }
                 }
-                .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.plex))
+                .buttonStyle(CinemaPrimaryButtonStyle())
                 .focused($heroFocusTarget, equals: .watchlist)
 
                 Button {
@@ -376,7 +386,7 @@ struct HeroBannerView: View {
                         }
                     } label: {
                         Capsule(style: .continuous)
-                            .fill(active ? PFTheme.accent : Color.white.opacity(0.32))
+                            .fill(active ? Color.white.opacity(0.92) : Color.white.opacity(0.28))
                             .frame(width: active ? 48 : 28, height: 5)
                             .animation(.spring(response: 0.28, dampingFraction: 0.8), value: active)
                     }
@@ -479,9 +489,9 @@ private struct HeroIndicatorBarButtonBody: View {
             .scaleEffect(configuration.isPressed ? 0.94 : (isFocused ? 1.14 : 1.0))
             .shadow(
                 color: isFocused
-                    ? Color.white.opacity(0.55)
-                    : (isActive ? PFTheme.accent.opacity(0.6) : .clear),
-                radius: isFocused ? 10 : 6
+                    ? Color.white.opacity(0.35)
+                    : .clear,
+                radius: isFocused ? 8 : 0
             )
             .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
     }

@@ -134,13 +134,7 @@ struct PlaylistWatchlistView: View {
                                     Text("\(pl.title) · \(pl.serverName) (\(pl.leafCount))")
                                 }
                             }
-                            .buttonStyle(
-                                CinemaChipButtonStyle(
-                                    isSelected: selectedPlaylist?.id == pl.id,
-                                    activeColor: PFTheme.accent,
-                                    activeTextColor: .white
-                                )
-                            )
+                            .buttonStyle(CinemaChipButtonStyle(isSelected: selectedPlaylist?.id == pl.id))
                         }
                     }
                     .padding(.horizontal, 10)
@@ -251,7 +245,7 @@ struct PlaylistWatchlistView: View {
                                 Text("Phát")
                             }
                         }
-                        .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent, cornerRadius: 14, horizontalPadding: 28, verticalPadding: 14))
+                        .buttonStyle(CinemaPrimaryButtonStyle(cornerRadius: 14, horizontalPadding: 28, verticalPadding: 14))
                     }
 
                     if !pl.smart {
@@ -407,7 +401,7 @@ struct PlaylistWatchlistView: View {
                         Text("Phát")
                     }
                 }
-                .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent, cornerRadius: 12, horizontalPadding: 22, verticalPadding: 12))
+                .buttonStyle(CinemaPrimaryButtonStyle(cornerRadius: 12, horizontalPadding: 22, verticalPadding: 12))
 
                 if !playlist.smart && !item.playlistItemId.isEmpty {
                     Button {

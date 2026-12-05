@@ -712,11 +712,7 @@ struct MediaJobSheetView: View {
                     }
                 }
             }
-            .buttonStyle(
-                CinemaPrimaryButtonStyle(
-                    fill: isCombo ? PFTheme.dub : (isDownloadMode ? PFTheme.nas : PFTheme.dub)
-                )
-            )
+            .buttonStyle(CinemaPrimaryButtonStyle())
             .focused($focusedField, equals: .enqueueButton)
             .disabled(submitting || nasUnavailable)
             .opacity(submitting || nasUnavailable ? 0.45 : 1.0)

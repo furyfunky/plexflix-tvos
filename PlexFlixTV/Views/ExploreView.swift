@@ -154,13 +154,7 @@ struct ExploreView: View {
                                 } label: {
                                     Text("\(c.flag) \(c.label) (\(c.count))")
                                 }
-                                .buttonStyle(
-                                    CinemaChipButtonStyle(
-                                        isSelected: country == c.id,
-                                        activeColor: PFTheme.accent,
-                                        activeTextColor: .white
-                                    )
-                                )
+                                .buttonStyle(CinemaChipButtonStyle(isSelected: country == c.id))
                                 .focused($focusedCountryId, equals: c.id)
                             }
                         }
@@ -198,13 +192,8 @@ struct ExploreView: View {
                                 }
                                 .buttonStyle(
                                     CinemaChipButtonStyle(
-                                        isSelected: isPrestige ? true : isSelected,
-                                        activeColor: isPrestige
-                                            ? (isSelected ? PFTheme.gold : PFTheme.gold.opacity(0.22))
-                                            : PFTheme.accent,
-                                        activeTextColor: isPrestige
-                                            ? (isSelected ? .black : PFTheme.gold)
-                                            : .white
+                                        isSelected: isSelected,
+                                        activeColor: isPrestige ? PFTheme.gold : PFTheme.chipSelected
                                     )
                                 )
                             }
@@ -229,13 +218,7 @@ struct ExploreView: View {
                             } label: {
                                 Text(opt.label)
                             }
-                            .buttonStyle(
-                                CinemaChipButtonStyle(
-                                    isSelected: mediaType == opt.id,
-                                    activeColor: PFTheme.accent,
-                                    activeTextColor: .white
-                                )
-                            )
+                            .buttonStyle(CinemaChipButtonStyle(isSelected: mediaType == opt.id))
                         }
 
                         Rectangle()
@@ -249,13 +232,7 @@ struct ExploreView: View {
                             } label: {
                                 Text(opt.label)
                             }
-                            .buttonStyle(
-                                CinemaChipButtonStyle(
-                                    isSelected: sortBy == opt.id,
-                                    activeColor: PFTheme.nas,
-                                    activeTextColor: .black
-                                )
-                            )
+                            .buttonStyle(CinemaChipButtonStyle(isSelected: sortBy == opt.id))
                         }
                     }
                     .padding(.horizontal, 12)

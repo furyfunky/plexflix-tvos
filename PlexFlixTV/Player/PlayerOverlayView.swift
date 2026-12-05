@@ -1607,11 +1607,12 @@ private struct EpisodesPickerOverlay: View {
                                             .lineLimit(1)
                                         if isCurrent {
                                             Text("ĐANG PHÁT")
-                                                .font(.system(size: 14, weight: .black))
-                                                .foregroundColor(.white)
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundColor(PFTheme.accentHover)
                                                 .padding(.horizontal, 10)
                                                 .padding(.vertical, 4)
-                                                .background(PFTheme.accent, in: Capsule())
+                                                .background(PFTheme.accent.opacity(0.20), in: Capsule())
+                                                .overlay(Capsule().strokeBorder(PFTheme.accent.opacity(0.45), lineWidth: 1))
                                         } else if ep.watched {
                                             Image(systemName: "checkmark.circle.fill")
                                                 .foregroundColor(PFTheme.green)
@@ -1685,11 +1686,7 @@ private struct OptionsPickerOverlay: View {
                                 Button(mode.shortLabel) {
                                     vm.setDisplayMode(mode)
                                 }
-                                .buttonStyle(CinemaChipButtonStyle(
-                                    isSelected: vm.displayMode == mode,
-                                    activeColor: mode == .smooth60fps ? PFTheme.gold : PFTheme.accent,
-                                    activeTextColor: mode == .smooth60fps ? .black : .white
-                                ))
+                                .buttonStyle(CinemaChipButtonStyle(isSelected: vm.displayMode == mode))
                                 .focused($focusedOption, equals: "mode:\(mode.rawValue)")
                             }
                         }
@@ -1703,11 +1700,7 @@ private struct OptionsPickerOverlay: View {
                                 Button(profile.shortLabel) {
                                     vm.setVideoQualityProfile(profile)
                                 }
-                                .buttonStyle(CinemaChipButtonStyle(
-                                    isSelected: vm.videoQualityProfile == profile,
-                                    activeColor: profile == .infuseSmooth ? PFTheme.gold : (profile == .cinema4K ? PFTheme.nas : PFTheme.accent),
-                                    activeTextColor: profile == .standard ? .white : .black
-                                ))
+                                .buttonStyle(CinemaChipButtonStyle(isSelected: vm.videoQualityProfile == profile))
                             }
                         }
                     }
@@ -1775,11 +1768,7 @@ private struct OptionsPickerOverlay: View {
                                     systemImage: "waveform.path.ecg.rectangle"
                                 )
                             }
-                            .buttonStyle(CinemaChipButtonStyle(
-                                isSelected: vm.showStats,
-                                activeColor: PFTheme.nas,
-                                activeTextColor: .black
-                            ))
+                            .buttonStyle(CinemaChipButtonStyle(isSelected: vm.showStats))
                         }
                     }
 
@@ -2012,11 +2001,7 @@ private struct LiveSubtitleCustomizerOverlay: View {
                     Button("0s (\(vm.formattedOffset(vm.subOffsetSec)))") {
                         vm.setSubtitleOffset(0.0)
                     }
-                    .buttonStyle(CinemaChipButtonStyle(
-                        isSelected: abs(vm.subOffsetSec) < 0.05,
-                        activeColor: PFTheme.gold,
-                        activeTextColor: .black
-                    ))
+                    .buttonStyle(CinemaChipButtonStyle(isSelected: abs(vm.subOffsetSec) < 0.05))
                     Button("+0.1s") { vm.adjustSubtitleOffset(deltaSec: 0.1) }
                         .buttonStyle(CinemaChipButtonStyle())
                     Button("+0.5s") { vm.adjustSubtitleOffset(deltaSec: 0.5) }

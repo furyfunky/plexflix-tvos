@@ -1,58 +1,63 @@
 import SwiftUI
 
 enum PFTheme {
-    // Core dark cinema palette matching PlexFlix Web & Android TV
-    static let bg = Color(hex: 0x090B10)
-    static let bgHero = Color(hex: 0x0D1018)
-    static let bgElevated = Color(hex: 0x121622)
-    static let bgCard = Color(hex: 0x161B2A)
-    static let bgModal = Color(hex: 0x111521)
-    static let bgControl = Color(hex: 0x141926)
-    static let bgInput = Color(hex: 0x0C101A)
-    static let bgTerminal = Color(hex: 0x090C14)
+    // Calm, low-glare cinema charcoal palette inspired by Infuse, Apple TV+ & Plex
+    static let bg = Color(hex: 0x0B0D11)
+    static let bgHero = Color(hex: 0x0F1218)
+    static let bgElevated = Color(hex: 0x151820)
+    static let bgCard = Color(hex: 0x181C25)
+    static let bgModal = Color(hex: 0x12151C)
+    static let bgControl = Color(hex: 0x161A23)
+    static let bgInput = Color(hex: 0x0E1117)
+    static let bgTerminal = Color(hex: 0x0A0C10)
 
-    // Text
-    static let textPrimary = Color(hex: 0xF5F7FB)
-    static let textSecondary = Color(hex: 0xCBD5E1)
-    static let textMuted = Color(hex: 0x9AA5BE)
-    static let textDim = Color(hex: 0x64748B)
+    // Soft warm-neutral typography (easy on the eyes in a dark room)
+    static let textPrimary = Color(hex: 0xF2F3F5)
+    static let textSecondary = Color(hex: 0xC5CBD6)
+    static let textMuted = Color(hex: 0x8F98A8)
+    static let textDim = Color(hex: 0x626B7A)
 
-    // Borders
-    static let border = Color.white.opacity(0.10)
-    static let borderStrong = Color.white.opacity(0.24)
+    // Hairline borders & frosted surfaces
+    static let border = Color.white.opacity(0.09)
+    static let borderStrong = Color.white.opacity(0.20)
+    static let chipSelected = Color.white.opacity(0.22)
 
-    // Accents
-    static let accent = Color(hex: 0xE50914)        // Netflix Red
-    static let accentHover = Color(hex: 0xFF1E2B)
-    static let gold = Color(hex: 0xF5C518)          // 4K / IMDb rating
-    static let plex = Color(hex: 0xE5A00D)          // Plex Amber / Watchlist
-    static let green = Color(hex: 0x22C55E)         // Available / Ready / Done
-    static let greenSolid = Color(hex: 0x16A34A)
-    static let amber = Color(hex: 0xF59E0B)         // Missing / Busy / Warning
-    static let nas = Color(hex: 0x38BDF8)           // Funky_NAS Download Studio
-    static let dub = Color(hex: 0xA78BFA)           // Ser7 GPU Voiceover Studio
-    static let danger = Color(hex: 0xEF4444)
+    // Apple TV+ / Infuse Primary CTA (Warm Pearl with deep charcoal ink)
+    static let primaryFill = Color(hex: 0xECEEF2)
+    static let primaryInk = Color(hex: 0x0B0D11)
+
+    // Refined, desaturated cinema accents harmonized with the Warm Sunset 'P' icon
+    static let accent = Color(hex: 0xDC9862)        // Soft Warm Apricot-Amber (progress bars & subtle accent)
+    static let accentHover = Color(hex: 0xE8AD7C)
+    static let gold = Color(hex: 0xD7B878)          // Muted Champagne Gold (IMDb / 4K metadata)
+    static let plex = Color(hex: 0xD69A58)          // Calm Honey Amber (Watchlist)
+    static let green = Color(hex: 0x73B08E)         // Soft Muted Sage (available / watched / ready)
+    static let greenSolid = Color(hex: 0x4E8568)    // Deep Muted Sage
+    static let amber = Color(hex: 0xD49D5C)         // Warm Ochre (missing / warning)
+    static let nas = Color(hex: 0x7FAED0)           // Soft Slate Sky (Funky_NAS)
+    static let dub = Color(hex: 0xA294C4)           // Soft Dusty Lavender (Ser7 Voiceover)
+    static let danger = Color(hex: 0xCC7070)        // Muted Terracotta Rose
 
     static let brandGradient = LinearGradient(
-        colors: [Color(hex: 0xFF2235), Color(hex: 0xE5A00D)],
+        colors: [Color(hex: 0xE26D5C), Color(hex: 0xEE8E61), Color(hex: 0xF4B76A)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
 
     static let goldGradient = LinearGradient(
-        colors: [Color(hex: 0xF5C518), Color(hex: 0xE5A00D)],
+        colors: [Color(hex: 0xDFC388), Color(hex: 0xC6A15E)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
 
     static let comboGradient = LinearGradient(
-        colors: [Color(hex: 0x38BDF8), Color(hex: 0x8B5CF6)],
+        colors: [Color(hex: 0x7FAED0), Color(hex: 0xA294C4)],
         startPoint: .leading,
         endPoint: .trailing
     )
 
     static let posterFallback = LinearGradient(
-        colors: [Color(hex: 0x1B2234), Color(hex: 0x0F131F)],
+        colors: [Color(hex: 0x1C202B), Color(hex: 0x11141C)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
@@ -80,7 +85,8 @@ extension Color {
 // MARK: - Apple TV Native Cinema Button Styles (Focus-Aware, Spring Physics, Liquid Glass)
 
 struct CinemaPrimaryButtonStyle: ButtonStyle {
-    var fill: Color = PFTheme.accent
+    var fill: Color = PFTheme.primaryFill
+    var textColor: Color = PFTheme.primaryInk
     var cornerRadius: CGFloat = 14
     var horizontalPadding: CGFloat = 30
     var verticalPadding: CGFloat = 16
@@ -89,6 +95,7 @@ struct CinemaPrimaryButtonStyle: ButtonStyle {
         CinemaPrimaryButtonBody(
             configuration: configuration,
             fill: fill,
+            textColor: textColor,
             cornerRadius: cornerRadius,
             horizontalPadding: horizontalPadding,
             verticalPadding: verticalPadding
@@ -100,6 +107,7 @@ private struct CinemaPrimaryButtonBody: View {
     @Environment(\.isFocused) private var isFocused
     let configuration: ButtonStyle.Configuration
     let fill: Color
+    let textColor: Color
     let cornerRadius: CGFloat
     let horizontalPadding: CGFloat
     let verticalPadding: CGFloat
@@ -107,27 +115,27 @@ private struct CinemaPrimaryButtonBody: View {
     var body: some View {
         configuration.label
             .font(.system(size: 24, weight: .bold))
-            .foregroundColor(.white)
+            .foregroundColor(isFocused ? PFTheme.primaryInk : textColor)
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(isFocused ? fill.opacity(1.0) : fill.opacity(0.92))
+                    .fill(isFocused ? Color.white : fill.opacity(0.94))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(isFocused ? Color.white : Color.white.opacity(0.14), lineWidth: isFocused ? 3.5 : 1)
+                    .strokeBorder(isFocused ? Color.white : Color.white.opacity(0.18), lineWidth: isFocused ? 2.5 : 1)
             )
-            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.07 : 1.0))
+            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .shadow(color: isFocused ? fill.opacity(0.65) : Color.black.opacity(0.45), radius: isFocused ? 22 : 10, y: isFocused ? 10 : 4)
+            .shadow(color: isFocused ? Color.black.opacity(0.55) : Color.black.opacity(0.38), radius: isFocused ? 20 : 10, y: isFocused ? 10 : 4)
             .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isFocused)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
 struct CinemaGlassButtonStyle: ButtonStyle {
-    var tint: Color = .white
+    var tint: Color = PFTheme.textPrimary
     var isSelected: Bool = false
     var activeFill: Color? = nil
     var cornerRadius: CGFloat = 14
@@ -160,7 +168,7 @@ private struct CinemaGlassButtonBody: View {
     var body: some View {
         configuration.label
             .font(.system(size: 23, weight: .semibold))
-            .foregroundColor(isFocused ? Color.black : (isSelected ? .white : tint))
+            .foregroundColor(isFocused ? PFTheme.primaryInk : (isSelected ? PFTheme.textPrimary : tint))
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
             .background {
@@ -174,19 +182,19 @@ private struct CinemaGlassButtonBody: View {
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(isFocused ? Color.clear : Color.black.opacity(isSelected ? 0.15 : 0.35))
+                            .fill(isFocused ? Color.clear : Color.black.opacity(isSelected ? 0.18 : 0.36))
                     )
             }
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
-                        isFocused ? Color.white : (isSelected ? tint.opacity(0.75) : Color.white.opacity(0.18)),
-                        lineWidth: isFocused ? 3 : 1.2
+                        isFocused ? Color.white : (isSelected ? Color.white.opacity(0.32) : Color.white.opacity(0.14)),
+                        lineWidth: isFocused ? 2.5 : 1
                     )
             )
-            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
+            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.05 : 1.0))
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .shadow(color: isFocused ? Color.white.opacity(0.28) : Color.black.opacity(0.35), radius: isFocused ? 18 : 8, y: isFocused ? 8 : 3)
+            .shadow(color: isFocused ? Color.black.opacity(0.48) : Color.black.opacity(0.30), radius: isFocused ? 16 : 8, y: isFocused ? 8 : 3)
             .animation(.spring(response: 0.24, dampingFraction: 0.8), value: isFocused)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
@@ -194,8 +202,8 @@ private struct CinemaGlassButtonBody: View {
 
 struct CinemaChipButtonStyle: ButtonStyle {
     var isSelected: Bool = false
-    var activeColor: Color = PFTheme.accent
-    var activeTextColor: Color = .white
+    var activeColor: Color = PFTheme.chipSelected
+    var activeTextColor: Color = PFTheme.textPrimary
 
     func makeBody(configuration: Configuration) -> some View {
         CinemaChipButtonBody(
@@ -215,9 +223,17 @@ private struct CinemaChipButtonBody: View {
     let activeTextColor: Color
 
     var body: some View {
+        // Quiet-luxury Apple TV / Infuse chip: subtle frosted glass when selected, crisp pearl white when focused
+        let selectedFill: Color = (activeColor == .white || activeColor == PFTheme.chipSelected)
+            ? Color.white.opacity(0.20)
+            : activeColor.opacity(0.22)
+        let selectedBorder: Color = (activeColor == .white || activeColor == PFTheme.chipSelected)
+            ? Color.white.opacity(0.42)
+            : activeColor.opacity(0.50)
+
         configuration.label
             .font(.system(size: 21, weight: isSelected || isFocused ? .bold : .semibold))
-            .foregroundColor(isFocused ? .black : (isSelected ? activeTextColor : PFTheme.textSecondary))
+            .foregroundColor(isFocused ? PFTheme.primaryInk : (isSelected ? PFTheme.textPrimary : PFTheme.textSecondary))
             .padding(.horizontal, 22)
             .padding(.vertical, 11)
             .background {
@@ -225,19 +241,19 @@ private struct CinemaChipButtonBody: View {
                     .fill(
                         isFocused
                             ? Color.white
-                            : (isSelected ? activeColor : Color.white.opacity(0.09))
+                            : (isSelected ? selectedFill : Color.white.opacity(0.07))
                     )
             }
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(
-                        isFocused ? Color.white : (isSelected ? activeColor.opacity(0.8) : Color.white.opacity(0.16)),
-                        lineWidth: isFocused ? 3 : 1
+                        isFocused ? Color.white : (isSelected ? selectedBorder : Color.white.opacity(0.12)),
+                        lineWidth: isFocused ? 2.5 : 1
                     )
             )
-            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.07 : 1.0))
+            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
             .contentShape(Capsule(style: .continuous))
-            .shadow(color: isFocused ? PFTheme.accent.opacity(0.45) : .clear, radius: 14, y: 5)
+            .shadow(color: isFocused ? Color.black.opacity(0.45) : .clear, radius: 14, y: 6)
             .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
     }
 }
@@ -265,14 +281,14 @@ private struct CinemaCardButtonBody: View {
         configuration.label
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(isFocused ? Color.white : Color.clear, lineWidth: isFocused ? 4 : 0)
+                    .strokeBorder(isFocused ? Color.white.opacity(0.92) : Color.clear, lineWidth: isFocused ? 3.5 : 0)
             )
             .scaleEffect(configuration.isPressed ? 0.97 : (isFocused ? focusScale : 1.0))
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .shadow(
-                color: isFocused ? PFTheme.accent.opacity(0.50) : Color.black.opacity(0.42),
-                radius: isFocused ? 24 : 10,
-                y: isFocused ? 12 : 5
+                color: isFocused ? Color.black.opacity(0.68) : Color.black.opacity(0.38),
+                radius: isFocused ? 26 : 10,
+                y: isFocused ? 14 : 5
             )
             .zIndex(isFocused ? 10 : 0)
             .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isFocused)
@@ -296,28 +312,28 @@ private struct CinemaPlayerPillButtonBody: View {
     var body: some View {
         configuration.label
             .font(.system(size: 24, weight: .bold))
-            .foregroundColor(isFocused ? .white : PFTheme.textPrimary)
+            .foregroundColor(isFocused ? PFTheme.primaryInk : PFTheme.textPrimary)
             .padding(.horizontal, 28)
             .padding(.vertical, 16)
             .background {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(
                         isFocused
-                            ? AnyShapeStyle(PFTheme.accent)
+                            ? AnyShapeStyle(Color.white)
                             : AnyShapeStyle(.ultraThinMaterial)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(isFocused ? Color.clear : Color.black.opacity(0.45))
+                            .fill(isFocused ? Color.clear : Color.black.opacity(0.42))
                     )
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(isFocused ? Color.white : Color.white.opacity(0.22), lineWidth: isFocused ? 3.5 : 1.2)
+                    .strokeBorder(isFocused ? Color.white : Color.white.opacity(0.18), lineWidth: isFocused ? 2.5 : 1)
             )
-            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.08 : 1.0))
+            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: isFocused ? PFTheme.accent.opacity(0.65) : Color.black.opacity(0.45), radius: isFocused ? 20 : 8, y: 6)
+            .shadow(color: isFocused ? Color.black.opacity(0.55) : Color.black.opacity(0.38), radius: isFocused ? 18 : 8, y: 6)
             .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isFocused)
     }
 }

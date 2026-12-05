@@ -121,14 +121,14 @@ struct SettingsView: View {
                     HStack(spacing: 10) {
                         if isSyncing {
                             ProgressView()
-                                .tint(.white)
+                                .tint(PFTheme.primaryInk)
                         } else {
                             Image(systemName: "arrow.triangle.2.circlepath")
                         }
                         Text(isSyncing ? "Đang đồng bộ..." : "Đồng bộ thư viện")
                     }
                 }
-                .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent, cornerRadius: 14, horizontalPadding: 28, verticalPadding: 15))
+                .buttonStyle(CinemaPrimaryButtonStyle(cornerRadius: 14, horizontalPadding: 28, verticalPadding: 15))
                 .focused($syncHeaderFocused)
                 .disabled(isSyncing)
 
@@ -401,7 +401,7 @@ struct SettingsView: View {
                                 Text(savingSettings ? "Đang lưu..." : "Lưu cài đặt")
                             }
                         }
-                        .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent, cornerRadius: 14, horizontalPadding: 32, verticalPadding: 16))
+                        .buttonStyle(CinemaPrimaryButtonStyle(cornerRadius: 14, horizontalPadding: 32, verticalPadding: 16))
                         .disabled(savingSettings)
 
                         if dismissedCount > 0 {
@@ -730,7 +730,7 @@ struct SettingsView: View {
                         Text("Liên kết tài khoản Plex qua plex.tv/link")
                     }
                 }
-                .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.plex, cornerRadius: 14, horizontalPadding: 26, verticalPadding: 15))
+                .buttonStyle(CinemaPrimaryButtonStyle(cornerRadius: 14, horizontalPadding: 26, verticalPadding: 15))
                 .disabled(creatingPin)
 
                 if let pin = pinInfo {

@@ -241,7 +241,7 @@ struct RootContainerView: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(PFTheme.brandGradient)
                     .frame(width: 72, height: 72)
-                    .shadow(color: PFTheme.accent.opacity(0.55), radius: 22, y: 6)
+                    .shadow(color: Color.black.opacity(0.45), radius: 16, y: 6)
                 Text("P")
                     .font(.system(size: 44, weight: .black))
                     .foregroundColor(.white)

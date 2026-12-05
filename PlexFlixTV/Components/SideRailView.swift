@@ -113,7 +113,7 @@ struct SideRailView: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(PFTheme.brandGradient)
                     .frame(width: 44, height: 44)
-                    .shadow(color: PFTheme.accent.opacity(0.45), radius: 10, y: 4)
+                    .shadow(color: Color.black.opacity(0.40), radius: 8, y: 3)
 
                 Text("P")
                     .font(.system(size: 27, weight: .black))
@@ -304,9 +304,8 @@ struct SideRailView: View {
     private func activeIndicatorBar(active: Bool) -> some View {
         Capsule(style: .continuous)
             .fill(active ? PFTheme.accent : Color.clear)
-            .frame(width: 4, height: 30)
+            .frame(width: 4, height: 28)
             .padding(.leading, 3)
-            .shadow(color: active ? PFTheme.accent.opacity(0.75) : .clear, radius: 6)
     }
 }
 
@@ -411,60 +410,38 @@ struct FloatingAvailBarView: View {
             } label: {
                 Text(AvailFilter.all.label)
             }
-            .buttonStyle(
-                CinemaChipButtonStyle(
-                    isSelected: isAllSelected,
-                    activeColor: .white,
-                    activeTextColor: Color(hex: 0x090B10)
-                )
-            )
+            .buttonStyle(CinemaChipButtonStyle(isSelected: isAllSelected))
 
             Button {
                 appState.selectAvailFilter(.available)
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(isAvailableSelected ? PFTheme.green : PFTheme.textMuted)
                     Text(AvailFilter.available.label)
                 }
             }
-            .buttonStyle(
-                CinemaChipButtonStyle(
-                    isSelected: isAvailableSelected,
-                    activeColor: PFTheme.greenSolid,
-                    activeTextColor: .white
-                )
-            )
+            .buttonStyle(CinemaChipButtonStyle(isSelected: isAvailableSelected))
 
             Button {
                 appState.selectAvailFilter(.unavailable)
             } label: {
                 Text(AvailFilter.unavailable.label)
             }
-            .buttonStyle(
-                CinemaChipButtonStyle(
-                    isSelected: isUnavailableSelected,
-                    activeColor: PFTheme.amber,
-                    activeTextColor: Color(hex: 0x090B10)
-                )
-            )
+            .buttonStyle(CinemaChipButtonStyle(isSelected: isUnavailableSelected))
 
             Button {
                 appState.toggle4KTab()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "4k.tv.fill")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(is4KSelected ? PFTheme.gold : PFTheme.textMuted)
                     Text("4K")
                 }
             }
-            .buttonStyle(
-                CinemaChipButtonStyle(
-                    isSelected: is4KSelected,
-                    activeColor: PFTheme.gold,
-                    activeTextColor: Color(hex: 0x090B10)
-                )
-            )
+            .buttonStyle(CinemaChipButtonStyle(isSelected: is4KSelected))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)

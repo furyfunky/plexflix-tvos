@@ -648,7 +648,7 @@ struct TaskCenterView: View {
                             }
                             .font(.system(size: 20, weight: .bold))
                         }
-                        .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.greenSolid, cornerRadius: 12, horizontalPadding: 22, verticalPadding: 12))
+                        .buttonStyle(CinemaPrimaryButtonStyle(cornerRadius: 12, horizontalPadding: 22, verticalPadding: 12))
                     }
 
                     if !job.isActive {

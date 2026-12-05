@@ -202,61 +202,70 @@ struct MediaCardView: View {
         if isWide, let epCode = item.episodeCodeBadge {
             HStack(spacing: 5) {
                 Image(systemName: "play.fill")
-                    .font(.system(size: 10, weight: .black))
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(PFTheme.accent)
                 Text(epCode)
-                    .font(.system(size: 14, weight: .heavy))
+                    .font(.system(size: 14, weight: .bold))
             }
-            .foregroundColor(.white)
+            .foregroundColor(PFTheme.textPrimary)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(
                 Capsule(style: .continuous)
-                    .fill(PFTheme.greenSolid.opacity(0.94))
+                    .fill(Color.black.opacity(0.68))
             )
-            .shadow(color: Color.black.opacity(0.45), radius: 5, y: 2)
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.42), radius: 5, y: 2)
         } else if item.availability.available {
             ZStack {
                 Circle()
-                    .fill(PFTheme.greenSolid)
-                    .frame(width: 28, height: 28)
+                    .fill(Color.black.opacity(0.58))
+                    .frame(width: 26, height: 26)
                     .overlay(
                         Circle()
-                            .stroke(Color.black.opacity(0.35), lineWidth: 1.5)
+                            .stroke(Color.white.opacity(0.18), lineWidth: 1)
                     )
-                    .shadow(color: Color.black.opacity(0.45), radius: 4, y: 2)
+                    .shadow(color: Color.black.opacity(0.38), radius: 4, y: 2)
 
                 Image(systemName: "checkmark")
-                    .font(.system(size: 13, weight: .black))
-                    .foregroundColor(.white)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(PFTheme.green)
             }
         } else {
             Text("Chưa có")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundColor(PFTheme.amber)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(PFTheme.textSecondary)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(PFTheme.bg.opacity(0.84))
+                        .fill(Color.black.opacity(0.66))
                 )
                 .overlay(
                     Capsule(style: .continuous)
-                        .strokeBorder(PFTheme.amber.opacity(0.82), lineWidth: 1.2)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
                 )
         }
     }
 
     private var fourKBadge: some View {
         Text("4K")
-            .font(.system(size: 13, weight: .black))
-            .foregroundColor(Color(hex: 0x090B10))
+            .font(.system(size: 12, weight: .heavy))
+            .foregroundColor(PFTheme.gold)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .background(
                 Capsule(style: .continuous)
-                    .fill(PFTheme.goldGradient)
+                    .fill(Color.black.opacity(0.66))
             )
-            .shadow(color: Color.black.opacity(0.45), radius: 4, y: 2)
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(PFTheme.gold.opacity(0.45), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.4), radius: 4, y: 2)
     }
 
     // MARK: - Clean Card Footer

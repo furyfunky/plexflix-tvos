@@ -142,7 +142,7 @@ struct SearchView: View {
                     Text("Tìm")
                 }
             }
-            .buttonStyle(CinemaPrimaryButtonStyle(fill: PFTheme.accent, cornerRadius: 16, horizontalPadding: 32, verticalPadding: 18))
+            .buttonStyle(CinemaPrimaryButtonStyle(cornerRadius: 16, horizontalPadding: 32, verticalPadding: 18))
 
             if !trimmedQuery.isEmpty {
                 Button {
@@ -187,13 +187,7 @@ struct SearchView: View {
                         } label: {
                             Text(chip)
                         }
-                        .buttonStyle(
-                            CinemaChipButtonStyle(
-                                isSelected: isSelected,
-                                activeColor: PFTheme.accent,
-                                activeTextColor: .white
-                            )
-                        )
+                        .buttonStyle(CinemaChipButtonStyle(isSelected: isSelected))
                     }
                 }
                 .padding(.horizontal, 10)
