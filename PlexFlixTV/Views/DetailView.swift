@@ -318,6 +318,22 @@ struct DetailView: View {
                     bg: Color.white.opacity(0.10),
                     border: Color.white.opacity(0.18)
                 )
+                if let activeSrc = selectedSource ?? sources.first {
+                    let srcLabel: String = {
+                        if let sec = activeSrc.sectionTitle, !sec.isEmpty {
+                            return "\(activeSrc.serverName) · \(sec)"
+                        }
+                        return activeSrc.serverName
+                    }()
+                    badgePill(
+                        text: srcLabel,
+                        icon: "server.rack",
+                        iconColor: PFTheme.accent,
+                        fg: PFTheme.textPrimary,
+                        bg: Color.white.opacity(0.09),
+                        border: Color.white.opacity(0.16)
+                    )
+                }
             } else {
                 badgePill(
                     text: "Chưa có",
@@ -661,13 +677,13 @@ struct DetailView: View {
 
     @ViewBuilder
     private var sourceSelectorSection: some View {
-        if detailItem.availability.available && sources.count > 1 {
+        if detailItem.availability.available && !sources.isEmpty {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) {
                     Image(systemName: "server.rack")
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(PFTheme.textMuted)
-                    Text("Chọn nguồn Direct Play (\(sources.count) server)")
+                    Text(sources.count > 1 ? "Chọn nguồn Direct Play (\(sources.count) nguồn)" : "Nguồn Direct Play (1 nguồn)")
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundColor(PFTheme.textPrimary)
                 }

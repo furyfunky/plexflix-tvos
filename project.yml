@@ -35,8 +35,8 @@ targets:
       base:
         PRODUCT_NAME: PlexFlix
         PRODUCT_BUNDLE_IDENTIFIER: com.plexflix.tvos
-        MARKETING_VERSION: "1.0.11"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "1.0.12"
+        CURRENT_PROJECT_VERSION: "16"
         INFOPLIST_FILE: PlexFlixTV/Info.plist
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "3"
@@ -64,8 +64,8 @@ targets:
       base:
         PRODUCT_NAME: PlexFlixTopShelf
         PRODUCT_BUNDLE_IDENTIFIER: com.plexflix.tvos.topshelf
-        MARKETING_VERSION: "1.0.11"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "1.0.12"
+        CURRENT_PROJECT_VERSION: "16"
         INFOPLIST_FILE: PlexFlixTopShelf/Info.plist
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "3"
