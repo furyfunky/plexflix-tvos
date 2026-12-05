@@ -166,35 +166,36 @@ private struct CinemaGlassButtonBody: View {
     let verticalPadding: CGFloat
 
     var body: some View {
-        configuration.label
+        let fg: Color = isFocused ? PFTheme.primaryInk : (isSelected ? PFTheme.textPrimary : tint)
+        let baseStyle: AnyShapeStyle = {
+            if isFocused { return AnyShapeStyle(Color.white) }
+            if isSelected, let activeFill { return AnyShapeStyle(activeFill) }
+            return AnyShapeStyle(.ultraThinMaterial)
+        }()
+        let tintOverlay: Color = isFocused ? Color.clear : Color.black.opacity(isSelected ? 0.18 : 0.36)
+        let borderColor: Color = isFocused
+            ? Color.white
+            : (isSelected ? Color.white.opacity(0.32) : Color.white.opacity(0.14))
+        let borderWidth: CGFloat = isFocused ? 2.5 : 1.0
+        let scale: CGFloat = configuration.isPressed ? 0.96 : (isFocused ? 1.05 : 1.0)
+        let shadowColor: Color = isFocused ? Color.black.opacity(0.48) : Color.black.opacity(0.30)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        return configuration.label
             .font(.system(size: 23, weight: .semibold))
-            .foregroundColor(isFocused ? PFTheme.primaryInk : (isSelected ? PFTheme.textPrimary : tint))
+            .foregroundColor(fg)
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
-            .background {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(
-                        isFocused
-                            ? AnyShapeStyle(Color.white)
-                            : (isSelected && activeFill != nil
-                                ? AnyShapeStyle(activeFill!)
-                                : AnyShapeStyle(.ultraThinMaterial))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(isFocused ? Color.clear : Color.black.opacity(isSelected ? 0.18 : 0.36))
-                    )
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        isFocused ? Color.white : (isSelected ? Color.white.opacity(0.32) : Color.white.opacity(0.14)),
-                        lineWidth: isFocused ? 2.5 : 1
-                    )
+            .background(
+                ZStack {
+                    shape.fill(baseStyle)
+                    shape.fill(tintOverlay)
+                }
             )
-            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.05 : 1.0))
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .shadow(color: isFocused ? Color.black.opacity(0.48) : Color.black.opacity(0.30), radius: isFocused ? 16 : 8, y: isFocused ? 8 : 3)
+            .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+            .scaleEffect(scale)
+            .contentShape(shape)
+            .shadow(color: shadowColor, radius: isFocused ? 16 : 8, y: isFocused ? 8 : 3)
             .animation(.spring(response: 0.24, dampingFraction: 0.8), value: isFocused)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
@@ -223,36 +224,25 @@ private struct CinemaChipButtonBody: View {
     let activeTextColor: Color
 
     var body: some View {
-        // Quiet-luxury Apple TV / Infuse chip: subtle frosted glass when selected, crisp pearl white when focused
-        let selectedFill: Color = (activeColor == .white || activeColor == PFTheme.chipSelected)
-            ? Color.white.opacity(0.20)
-            : activeColor.opacity(0.22)
-        let selectedBorder: Color = (activeColor == .white || activeColor == PFTheme.chipSelected)
-            ? Color.white.opacity(0.42)
-            : activeColor.opacity(0.50)
+        let isNeutral = (activeColor == .white || activeColor == PFTheme.chipSelected)
+        let selectedFill: Color = isNeutral ? Color.white.opacity(0.20) : activeColor.opacity(0.22)
+        let selectedBorder: Color = isNeutral ? Color.white.opacity(0.42) : activeColor.opacity(0.50)
+        let fg: Color = isFocused ? PFTheme.primaryInk : (isSelected ? PFTheme.textPrimary : PFTheme.textSecondary)
+        let bgFill: Color = isFocused ? Color.white : (isSelected ? selectedFill : Color.white.opacity(0.07))
+        let borderColor: Color = isFocused ? Color.white : (isSelected ? selectedBorder : Color.white.opacity(0.12))
+        let borderWidth: CGFloat = isFocused ? 2.5 : 1.0
+        let scale: CGFloat = configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0)
+        let shape = Capsule(style: .continuous)
 
-        configuration.label
+        return configuration.label
             .font(.system(size: 21, weight: isSelected || isFocused ? .bold : .semibold))
-            .foregroundColor(isFocused ? PFTheme.primaryInk : (isSelected ? PFTheme.textPrimary : PFTheme.textSecondary))
+            .foregroundColor(fg)
             .padding(.horizontal, 22)
             .padding(.vertical, 11)
-            .background {
-                Capsule(style: .continuous)
-                    .fill(
-                        isFocused
-                            ? Color.white
-                            : (isSelected ? selectedFill : Color.white.opacity(0.07))
-                    )
-            }
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        isFocused ? Color.white : (isSelected ? selectedBorder : Color.white.opacity(0.12)),
-                        lineWidth: isFocused ? 2.5 : 1
-                    )
-            )
-            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
-            .contentShape(Capsule(style: .continuous))
+            .background(shape.fill(bgFill))
+            .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+            .scaleEffect(scale)
+            .contentShape(shape)
             .shadow(color: isFocused ? Color.black.opacity(0.45) : .clear, radius: 14, y: 6)
             .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
     }
