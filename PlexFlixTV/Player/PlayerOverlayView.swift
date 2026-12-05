@@ -1077,6 +1077,12 @@ struct PlayerScreenView: View {
                                     .monospacedDigit()
                                     .foregroundColor(PFTheme.gold)
                             }
+                            if vm.scrubThumbLoading {
+                                ProgressView()
+                                    .scaleEffect(0.7)
+                                    .tint(.white.opacity(0.85))
+                                    .padding(.top, 2)
+                            }
                         }
                     }
                 }
@@ -1090,6 +1096,21 @@ struct PlayerScreenView: View {
                         .padding(.vertical, 4)
                         .background(Color.black.opacity(0.72), in: Capsule(style: .continuous))
                         .padding(8)
+                }
+
+                if vm.scrubThumbImage != nil && vm.scrubThumbRefining {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                                .scaleEffect(0.55)
+                                .tint(.white)
+                                .padding(6)
+                                .background(Color.black.opacity(0.55), in: Circle())
+                                .padding(8)
+                        }
+                    }
                 }
             }
             .frame(width: 280, height: 158)

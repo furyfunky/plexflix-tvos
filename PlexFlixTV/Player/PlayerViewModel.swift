@@ -150,6 +150,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     @Published var scrubDeltaText: String? = nil
     @Published var scrubThumbImage: UIImage? = nil
     @Published var scrubThumbLoading: Bool = false
+    @Published var scrubThumbRefining: Bool = false
     @Published var scrubChapterTitle: String? = nil
 
     // Tracks
@@ -306,27 +307,36 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     // Progress Sync throttling
     private var lastProgressSyncDate: Date = .distantPast
 
-    // Thumbnail Preview Cache (NSCache 64 slots)
+    // Netflix-grade Trickplay Store (compressed JPEGs in RAM for whole video + 180-slot decoded UIImage LRU)
     private let thumbCache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
-        c.countLimit = 64
-        c.totalCostLimit = 32 * 1024 * 1024
+        c.countLimit = 180
+        c.totalCostLimit = 48 * 1024 * 1024
         return c
     }()
     private let thumbSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 3.5
-        cfg.timeoutIntervalForResource = 4.5
-        cfg.httpMaximumConnectionsPerHost = 4
+        cfg.timeoutIntervalForRequest = 9.0
+        cfg.timeoutIntervalForResource = 12.0
+        cfg.httpMaximumConnectionsPerHost = 6
+        return URLSession(configuration: cfg)
+    }()
+    private let trickplaySession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 14.0
+        cfg.timeoutIntervalForResource = 25.0
+        cfg.httpMaximumConnectionsPerHost = 2
         return URLSession(configuration: cfg)
     }()
     private var activeThumbPrefix: String = ""
+    private var thumbDataByBucket: [Int: Data] = [:]
     private var cachedThumbBuckets: Set<Int> = []
-    private var inFlightThumbKeys: Set<String> = []
     private var currentWantedThumbBucket: Int = -1
     private var displayedThumbBucket: Int = -1
     private var lastThumbDispatchDate: Date = .distantPast
     private var didPrewarmThumbs: Bool = false
+    private var trickplaySeq: Int = 0
+    private var trickplayComplete: Bool = false
 
     // Cancellable Tasks
     private var tickerTask: Task<Void, Never>?
@@ -338,6 +348,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     private var quickSeekBadgeHideTask: Task<Void, Never>?
     private var scrubCommitTask: Task<Void, Never>?
     private var trailingThumbTask: Task<Void, Never>?
+    private var activeLiveThumbTask: Task<Void, Never>?
+    private var trickplaySyncTask: Task<Void, Never>?
     private var nextEpisodeTask: Task<Void, Never>?
     private var toastHideTask: Task<Void, Never>?
 
@@ -374,6 +386,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         quickSeekBadgeHideTask?.cancel()
         scrubCommitTask?.cancel()
         trailingThumbTask?.cancel()
+        activeLiveThumbTask?.cancel()
+        trickplaySyncTask?.cancel()
         nextEpisodeTask?.cancel()
         toastHideTask?.cancel()
     }
@@ -865,7 +879,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         scrubPanAnchorSec = scrubTargetSec
         updateScrubDeltaText()
         scrubChapterTitle = findChapterTitle(at: scrubTargetSec)
-        requestScrubThumbnail(for: scrubTargetSec)
+        requestScrubThumbnail(for: scrubTargetSec, immediate: true)
     }
 
     func updateTouchpadScrub(translationX: CGFloat, velocityX: CGFloat) {
@@ -887,7 +901,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         scrubTargetSec = min(dur, max(0.0, scrubPanAnchorSec + deltaSec))
         updateScrubDeltaText()
         scrubChapterTitle = findChapterTitle(at: scrubTargetSec)
-        requestScrubThumbnail(for: scrubTargetSec)
+        requestScrubThumbnail(for: scrubTargetSec, immediate: false)
     }
 
     func endTouchpadScrub(velocityX: CGFloat) {
@@ -901,8 +915,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
             scrubTargetSec = min(dur, max(0.0, scrubTargetSec + inertiaSec))
             updateScrubDeltaText()
             scrubChapterTitle = findChapterTitle(at: scrubTargetSec)
-            requestScrubThumbnail(for: scrubTargetSec)
         }
+        // Immediately lock in the exact frame where the thumb parked (cancels any older scroll fetches!)
+        requestScrubThumbnail(for: scrubTargetSec, immediate: true)
 
         // Plex / Netflix / Apple TV+ paused-scrub behavior:
         // NEVER auto-seek when thumb lifts — stay parked at the previewed timestamp until user presses OK/Play to jump,
@@ -958,7 +973,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         updateScrubDeltaText()
         scrubChapterTitle = findChapterTitle(at: scrubTargetSec)
 
-        requestScrubThumbnail(for: scrubTargetSec)
+        requestScrubThumbnail(for: scrubTargetSec, immediate: true)
 
         // Stay in paused scrub preview until explicit OK/Play (commit) or Back (cancel back to original position)
         scrubCommitTask?.cancel()
@@ -967,6 +982,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     func cancelPausedScrub() {
         isTouchpadPanActive = false
         scrubCommitTask?.cancel()
+        trailingThumbTask?.cancel()
+        activeLiveThumbTask?.cancel()
+        scrubThumbLoading = false
+        scrubThumbRefining = false
         guard isPausedScrubbing else { return }
         isPausedScrubbing = false
         scrubTargetSec = currentTimeSec
@@ -978,6 +997,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
 
     func commitPausedScrub(andResume: Bool) {
         isTouchpadPanActive = false
+        trailingThumbTask?.cancel()
+        activeLiveThumbTask?.cancel()
+        scrubThumbLoading = false
+        scrubThumbRefining = false
         guard isPausedScrubbing else {
             if andResume { controller?.play() }
             return
@@ -1017,6 +1040,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         quickSeekBadgeHideTask?.cancel()
         scrubCommitTask?.cancel()
         trailingThumbTask?.cancel()
+        activeLiveThumbTask?.cancel()
         isQuickSeeking = false
         quickSeekRepeatCount = 0
         quickSeekAccumSec = 0
@@ -1024,20 +1048,30 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         isPausedScrubbing = false
         isTouchpadPanActive = false
         scrubDeltaText = nil
+        scrubThumbLoading = false
+        scrubThumbRefining = false
         scrubRepeatCount = 0
         scrubLastDir = 0
     }
 
-    // MARK: - Scrub Thumbnails (10s buckets, NSCache 64 slots, Leading+Trailing Throttle)
+    // MARK: - Netflix-Grade Trickplay Sync & Latest-Wins Live Scrub Thumbnails
 
     private func ensureThumbPrefix(_ prefix: String) {
         if activeThumbPrefix != prefix {
             activeThumbPrefix = prefix
+            trickplaySyncTask?.cancel()
+            activeLiveThumbTask?.cancel()
+            trailingThumbTask?.cancel()
+            thumbDataByBucket.removeAll()
             cachedThumbBuckets.removeAll()
+            trickplaySeq = 0
+            trickplayComplete = false
             displayedThumbBucket = -1
             currentWantedThumbBucket = -1
             lastThumbDispatchDate = .distantPast
             scrubThumbImage = nil
+            scrubThumbLoading = false
+            scrubThumbRefining = false
         }
     }
 
@@ -1050,18 +1084,152 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
 
         let prefix = "\(sid):\(rk):\(partId):"
         ensureThumbPrefix(prefix)
+        startTrickplaySync(prefix: prefix, serverId: sid, ratingKey: rk, partId: partId)
+    }
 
-        let dur = max(1.0, durationSec)
-        let cur = min(dur, max(0.0, currentTimeSec))
-        let targets = [cur, min(dur, cur + 30.0), min(dur, cur + 60.0)]
-            .map { Int(((($0 + 5.0) / 10.0)).rounded(.down)) * 10 }
-        var seen = Set<Int>()
-        for bucket in targets where seen.insert(bucket).inserted {
-            fetchScrubThumb(prefix: prefix, serverId: sid, ratingKey: rk, partId: partId, bucket: bucket)
+    private static func readUInt16LE(_ data: Data, at offset: Int) -> Int {
+        let i = data.startIndex + offset
+        return Int(data[i]) | (Int(data[i + 1]) << 8)
+    }
+
+    private static func readUInt32LE(_ data: Data, at offset: Int) -> Int {
+        let i = data.startIndex + offset
+        return Int(data[i])
+            | (Int(data[i + 1]) << 8)
+            | (Int(data[i + 2]) << 16)
+            | (Int(data[i + 3]) << 24)
+    }
+
+    private static func parsePFTPBundle(_ data: Data) -> (complete: Bool, frames: [(Int, Data)])? {
+        guard data.count >= 16 else { return nil }
+        let s = data.startIndex
+        guard data[s] == 0x50, data[s + 1] == 0x46, data[s + 2] == 0x54, data[s + 3] == 0x50 else {
+            return nil
+        }
+        let ver = readUInt16LE(data, at: 4)
+        guard ver == 1 else { return nil }
+        let complete = readUInt16LE(data, at: 10) != 0
+        let count = readUInt32LE(data, at: 12)
+        guard count >= 0, count <= 10000 else { return nil }
+
+        var frames: [(Int, Data)] = []
+        frames.reserveCapacity(count)
+        var pos = 16
+        for _ in 0..<count {
+            guard pos + 8 <= data.count else { break }
+            let bucketSec = readUInt32LE(data, at: pos)
+            let jpgLen = readUInt32LE(data, at: pos + 4)
+            pos += 8
+            guard jpgLen > 400, pos + jpgLen <= data.count else {
+                pos += max(0, jpgLen)
+                continue
+            }
+            let slice = data.subdata(in: (s + pos)..<(s + pos + jpgLen))
+            frames.append((bucketSec, slice))
+            pos += jpgLen
+        }
+        return (complete, frames)
+    }
+
+    private func startTrickplaySync(prefix: String, serverId: String, ratingKey: String, partId: String) {
+        trickplaySyncTask?.cancel()
+        let encSid = serverId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? serverId
+        let encRk = ratingKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ratingKey
+        let encPart = partId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? partId
+
+        trickplaySyncTask = Task { [weak self] in
+            var emptyPolls = 0
+            for pollIdx in 0..<90 {
+                guard let self, !Task.isCancelled, !self.isStoppedOrExited else { return }
+                guard self.activeThumbPrefix == prefix else { return }
+                if self.trickplayComplete { return }
+
+                let since = self.trickplaySeq
+                let startSecInt = Int(max(0.0, self.currentTimeSec).rounded())
+                guard let url = APIClient.shared.resolveURL(
+                    "/api/trickplay/\(encSid)/\(encRk)/\(encPart)?since_seq=\(since)&start_sec=\(startSecInt)"
+                ) else { return }
+
+                do {
+                    let (data, response) = try await self.trickplaySession.data(from: url)
+                    guard !Task.isCancelled, !self.isStoppedOrExited, self.activeThumbPrefix == prefix else { return }
+
+                    if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                       let parsed = Self.parsePFTPBundle(data) {
+                        if let seqStr = http.value(forHTTPHeaderField: "X-Trickplay-Seq"),
+                           let nextSeq = Int(seqStr), nextSeq > self.trickplaySeq {
+                            self.trickplaySeq = nextSeq
+                        }
+                        if parsed.complete || http.value(forHTTPHeaderField: "X-Trickplay-Complete") == "1" {
+                            self.trickplayComplete = true
+                        }
+
+                        if !parsed.frames.isEmpty {
+                            emptyPolls = 0
+                            for (bucket, rawJpeg) in parsed.frames {
+                                self.thumbDataByBucket[bucket] = rawJpeg
+                                self.cachedThumbBuckets.insert(bucket)
+                            }
+                            self.refreshDisplayedThumbFromLocalStoreIfBetter(prefix: prefix)
+                        } else {
+                            emptyPolls += 1
+                            if emptyPolls >= 14 {
+                                // Backend stopped warming (e.g. non-MKV remote server) -> stop polling politely
+                                return
+                            }
+                        }
+
+                        if self.trickplayComplete { return }
+                    }
+                } catch {
+                    emptyPolls += 1
+                    if emptyPolls >= 8 { return }
+                }
+
+                // Pull faster early (1.2s) for quick coarse coverage, then relax to 2.5s
+                let delayNs: UInt64 = pollIdx < 6 ? 1_200_000_000 : 2_500_000_000
+                try? await Task.sleep(nanoseconds: delayNs)
+            }
         }
     }
 
-    private func requestScrubThumbnail(for targetSec: Double) {
+    private func decodedThumb(prefix: String, bucket: Int) -> UIImage? {
+        let cacheKey = "\(prefix)\(bucket)" as NSString
+        if let hit = thumbCache.object(forKey: cacheKey) {
+            return hit
+        }
+        guard let raw = thumbDataByBucket[bucket], let img = UIImage(data: raw) else {
+            return nil
+        }
+        let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
+        thumbCache.setObject(img, forKey: cacheKey, cost: max(1, cost))
+        return img
+    }
+
+    private func refreshDisplayedThumbFromLocalStoreIfBetter(prefix: String) {
+        guard isPausedScrubbing, activeThumbPrefix == prefix else { return }
+        let wanted = currentWantedThumbBucket
+        guard wanted >= 0 else { return }
+
+        if let exact = decodedThumb(prefix: prefix, bucket: wanted) {
+            scrubThumbImage = exact
+            displayedThumbBucket = wanted
+            scrubThumbLoading = false
+            scrubThumbRefining = false
+            return
+        }
+        if let nearest = findNearestCachedThumb(prefix: prefix, targetBucket: wanted, maxDistanceSec: 60) {
+            let curDist = (scrubThumbImage != nil && displayedThumbBucket >= 0) ? abs(displayedThumbBucket - wanted) : Int.max
+            if abs(nearest.bucket - wanted) < curDist {
+                scrubThumbImage = nearest.image
+                displayedThumbBucket = nearest.bucket
+                scrubThumbLoading = false
+                scrubThumbRefining = true
+            }
+        }
+    }
+
+    private func requestScrubThumbnail(for targetSec: Double, immediate: Bool = false) {
         guard let version = currentVersion, !version.partId.isEmpty else { return }
         let sid = playbackInfo.serverId
         let rk = playbackInfo.ratingKey
@@ -1073,106 +1241,126 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
 
         let bucket = Int(((max(0.0, targetSec) + 5.0) / 10.0).rounded(.down)) * 10
         currentWantedThumbBucket = bucket
-        let cacheKey = "\(prefix)\(bucket)"
 
-        if let hit = thumbCache.object(forKey: cacheKey as NSString) {
+        // 1. Exact local RAM/Trickplay hit -> 0.00ms synchronous 60fps Netflix scrub!
+        if let exact = decodedThumb(prefix: prefix, bucket: bucket) {
             trailingThumbTask?.cancel()
-            scrubThumbImage = hit
-            scrubThumbLoading = false
+            activeLiveThumbTask?.cancel()
+            scrubThumbImage = exact
             displayedThumbBucket = bucket
+            scrubThumbLoading = false
+            scrubThumbRefining = false
             return
         }
 
-        // Keep nearest cached frame visible while fetching (NEVER flash blank)
-        if let nearest = findNearestCachedThumb(prefix: prefix, targetBucket: bucket) {
-            if scrubThumbImage == nil || displayedThumbBucket < 0 ||
-                abs(nearest.bucket - bucket) < abs(displayedThumbBucket - bucket) {
-                scrubThumbImage = nearest.image
-                displayedThumbBucket = nearest.bucket
-            }
+        // 2. Nearby local Trickplay hit within <= 60s -> show immediately while exact 10s frame fetches (~60ms)
+        // NEVER display a stale frame > 60s away from the target timestamp!
+        if let nearest = findNearestCachedThumb(prefix: prefix, targetBucket: bucket, maxDistanceSec: 60) {
+            scrubThumbImage = nearest.image
+            displayedThumbBucket = nearest.bucket
             scrubThumbLoading = false
-        } else if scrubThumbImage == nil {
+            scrubThumbRefining = true
+        } else {
+            scrubThumbImage = nil
+            displayedThumbBucket = -1
             scrubThumbLoading = true
+            scrubThumbRefining = false
         }
 
+        // 3. Latest-wins cancellable live priority fetch (cancels older dead scrub fetches immediately!)
         trailingThumbTask?.cancel()
         let now = Date()
-        if now.timeIntervalSince(lastThumbDispatchDate) >= 0.22 {
+        if immediate || now.timeIntervalSince(lastThumbDispatchDate) >= 0.14 {
             lastThumbDispatchDate = now
-            fetchScrubThumb(prefix: prefix, serverId: sid, ratingKey: rk, partId: partId, bucket: bucket)
+            fetchLiveScrubThumb(prefix: prefix, serverId: sid, ratingKey: rk, partId: partId, bucket: bucket)
         } else {
             trailingThumbTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 150_000_000)
+                try? await Task.sleep(nanoseconds: 80_000_000)
                 guard let self, !Task.isCancelled else { return }
                 if self.activeThumbPrefix == prefix &&
                     self.currentWantedThumbBucket == bucket &&
-                    self.thumbCache.object(forKey: cacheKey as NSString) == nil {
+                    self.thumbDataByBucket[bucket] == nil {
                     self.lastThumbDispatchDate = Date()
-                    self.fetchScrubThumb(prefix: prefix, serverId: sid, ratingKey: rk, partId: partId, bucket: bucket)
+                    self.fetchLiveScrubThumb(prefix: prefix, serverId: sid, ratingKey: rk, partId: partId, bucket: bucket)
                 }
             }
         }
     }
 
-    private func findNearestCachedThumb(prefix: String, targetBucket: Int) -> (bucket: Int, image: UIImage)? {
+    private func findNearestCachedThumb(prefix: String, targetBucket: Int, maxDistanceSec: Int = 60) -> (bucket: Int, image: UIImage)? {
         var bestBucket = -1
-        var bestDist = Int.max
-        var bestImg: UIImage?
+        var bestDist = maxDistanceSec + 1
         for b in cachedThumbBuckets {
             let d = abs(b - targetBucket)
-            if d < bestDist, let img = thumbCache.object(forKey: "\(prefix)\(b)" as NSString) {
+            if d < bestDist {
                 bestDist = d
                 bestBucket = b
-                bestImg = img
             }
         }
-        return bestImg.map { (bestBucket, $0) }
+        guard bestBucket >= 0, let img = decodedThumb(prefix: prefix, bucket: bestBucket) else {
+            return nil
+        }
+        return (bestBucket, img)
     }
 
-    private func fetchScrubThumb(prefix: String, serverId: String, ratingKey: String, partId: String, bucket: Int) {
-        let cacheKey = "\(prefix)\(bucket)"
-        if thumbCache.object(forKey: cacheKey as NSString) != nil { return }
-        if !inFlightThumbKeys.insert(cacheKey).inserted { return }
+    private func fetchLiveScrubThumb(prefix: String, serverId: String, ratingKey: String, partId: String, bucket: Int) {
+        if decodedThumb(prefix: prefix, bucket: bucket) != nil { return }
+
+        // Cancel any previous live scrub fetch so backend immediately drops scrolled-past timestamps!
+        activeLiveThumbTask?.cancel()
 
         let encSid = serverId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? serverId
         let encRk = ratingKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ratingKey
         let encPart = partId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? partId
         guard let url = APIClient.shared.resolveURL("/api/thumb/\(encSid)/\(encRk)/\(encPart)?t=\(bucket)") else {
-            inFlightThumbKeys.remove(cacheKey)
             return
         }
 
-        Task { [weak self] in
-            defer {
-                self?.inFlightThumbKeys.remove(cacheKey)
-            }
+        activeLiveThumbTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let (data, response) = try await self.thumbSession.data(from: url)
+                guard !Task.isCancelled, self.activeThumbPrefix == prefix else { return }
                 guard let http = response as? HTTPURLResponse,
                       (200...299).contains(http.statusCode),
                       data.count > 400,
                       let img = UIImage(data: data) else {
+                    if self.currentWantedThumbBucket == bucket {
+                        self.scrubThumbLoading = false
+                        self.scrubThumbRefining = false
+                    }
                     return
                 }
-                guard self.activeThumbPrefix == prefix else { return }
+
+                let cacheKey = "\(prefix)\(bucket)" as NSString
                 let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
-                self.thumbCache.setObject(img, forKey: cacheKey as NSString, cost: max(1, cost))
+                self.thumbDataByBucket[bucket] = data
+                self.thumbCache.setObject(img, forKey: cacheKey, cost: max(1, cost))
                 self.cachedThumbBuckets.insert(bucket)
 
                 let wanted = self.currentWantedThumbBucket
-                let shouldApply = wanted < 0
-                    || bucket == wanted
-                    || self.displayedThumbBucket < 0
-                    || self.scrubThumbImage == nil
-                    || abs(bucket - wanted) < abs(self.displayedThumbBucket - wanted)
-                if shouldApply {
+                if wanted == bucket {
                     self.scrubThumbImage = img
-                    self.scrubThumbLoading = false
                     self.displayedThumbBucket = bucket
+                    self.scrubThumbLoading = false
+                    self.scrubThumbRefining = false
+                } else if wanted >= 0 && abs(bucket - wanted) <= 60 {
+                    let curDist = (self.scrubThumbImage != nil && self.displayedThumbBucket >= 0)
+                        ? abs(self.displayedThumbBucket - wanted)
+                        : Int.max
+                    if abs(bucket - wanted) < curDist {
+                        self.scrubThumbImage = img
+                        self.displayedThumbBucket = bucket
+                        self.scrubThumbLoading = false
+                        self.scrubThumbRefining = true
+                    }
                 }
             } catch {
-                // Ignore transient thumbnail errors gracefully
+                // Cancellation or transient error -> stop spinner if still waiting on this bucket
+                if !Task.isCancelled, self.currentWantedThumbBucket == bucket {
+                    self.scrubThumbLoading = false
+                    self.scrubThumbRefining = false
+                }
             }
         }
     }
@@ -2033,11 +2221,14 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         playPulseHideTask?.cancel()
         nextEpisodeTask?.cancel()
         toastHideTask?.cancel()
+        trickplaySyncTask?.cancel()
         cancelSeekTasks()
 
         reportDualProgress(state: "stopped", timeOverrideSec: currentTimeSec, force: true)
         controller?.shutdown()
         thumbCache.removeAllObjects()
+        thumbDataByBucket.removeAll()
+        cachedThumbBuckets.removeAll()
     }
 
     // MARK: - 500ms Ticker (Markers, Stats, 10s Dual Progress Reporting)
