@@ -1,16 +1,57 @@
 import Foundation
 import TVServices
 
-// MARK: - Lightweight Self-Contained JSON Models for Top Shelf Extension
+// MARK: - Fault-Tolerant Lightweight JSON Models for Top Shelf Extension
+
+private struct LossyArray<Element: Decodable>: Decodable {
+    let elements: [Element]
+
+    private struct EmptyDecodable: Decodable {}
+
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        var out: [Element] = []
+        while !container.isAtEnd {
+            if let item = try? container.decode(Element.self) {
+                out.append(item)
+            } else {
+                _ = try? container.decode(EmptyDecodable.self)
+            }
+        }
+        self.elements = out
+    }
+}
 
 private struct TopShelfHomeResponse: Decodable {
     let rows: [TopShelfRow]
+
+    enum CodingKeys: String, CodingKey {
+        case rows
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let lossy = try container.decodeIfPresent(LossyArray<TopShelfRow>.self, forKey: .rows)
+        self.rows = lossy?.elements ?? []
+    }
 }
 
 private struct TopShelfRow: Decodable {
     let id: String
     let title: String
     let items: [TopShelfItemDTO]
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, items
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? container.decode(String.self, forKey: .id)) ?? ""
+        self.title = (try? container.decode(String.self, forKey: .title)) ?? ""
+        let lossy = try? container.decode(LossyArray<TopShelfItemDTO>.self, forKey: .items)
+        self.items = lossy?.elements ?? []
+    }
 }
 
 private struct TopShelfPrimarySource: Decodable {
@@ -71,11 +112,25 @@ private struct TopShelfItemDTO: Decodable {
 
 final class ContentProvider: TVTopShelfContentProvider {
 
-    private lazy var session: URLSession = {
+    private let cachedPayloadKey = "plexflix_topshelf_cached_json_v1"
+    private let cachedBaseURLKey = "plexflix_topshelf_cached_base_url_v1"
+    private let lastServerKey = "plexflix_topshelf_last_server_v1"
+
+    private lazy var fastSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 3.5
-        cfg.timeoutIntervalForResource = 4.5
+        cfg.timeoutIntervalForRequest = 4.0
+        cfg.timeoutIntervalForResource = 5.5
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpAdditionalHeaders = ["User-Agent": "PlexFlixTopShelf/15"]
+        return URLSession(configuration: cfg)
+    }()
+
+    private lazy var raceSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.8
+        cfg.timeoutIntervalForResource = 3.5
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpAdditionalHeaders = ["User-Agent": "PlexFlixTopShelf/15"]
         return URLSession(configuration: cfg)
     }()
 
@@ -90,24 +145,105 @@ final class ContentProvider: TVTopShelfContentProvider {
 
     private func fetchSectionedContent() async -> TVTopShelfContent? {
         let candidates = serverCandidates()
-        guard !candidates.isEmpty else { return nil }
 
-        for baseURL in candidates {
-            guard let url = URL(string: "\(baseURL)/api/home?tab=for_you&avail=all") else { continue }
-            do {
-                let (data, response) = try await session.data(from: url)
-                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                    continue
+        // 1. Fast path: try the primary / last-known-good LAN server first via lightweight `/api/topshelf` (~18 KB, <5ms)
+        if let first = candidates.first,
+           let (decoded, rawData) = await fetchFromServer(baseURL: first, session: fastSession) {
+            cacheSnapshot(data: rawData, baseURL: first)
+            if let content = buildSectionedContent(from: decoded, baseURL: first) {
+                return content
+            }
+        }
+
+        // 2. Parallel fallback race across remaining candidate servers (so unreachable IPs NEVER stack sequentially!)
+        let remaining = Array(candidates.dropFirst())
+        if !remaining.isEmpty {
+            let winner: (String, TopShelfHomeResponse, Data)? = await withTaskGroup(
+                of: (String, TopShelfHomeResponse, Data)?.self
+            ) { group in
+                for baseURL in remaining {
+                    group.addTask { [weak self] in
+                        guard let self else { return nil }
+                        if let (decoded, rawData) = await self.fetchFromServer(baseURL: baseURL, session: self.raceSession) {
+                            return (baseURL, decoded, rawData)
+                        }
+                        return nil
+                    }
                 }
-                let decoded = try JSONDecoder().decode(TopShelfHomeResponse.self, from: data)
+                for await result in group {
+                    if let hit = result {
+                        group.cancelAll()
+                        return hit
+                    }
+                }
+                return nil
+            }
+
+            if let (baseURL, decoded, rawData) = winner {
+                cacheSnapshot(data: rawData, baseURL: baseURL)
                 if let content = buildSectionedContent(from: decoded, baseURL: baseURL) {
                     return content
                 }
+            }
+        }
+
+        // 3. Offline / brief server-restart fallback: serve last valid ~18 KB snapshot from extension UserDefaults
+        if let (cachedData, cachedBase) = loadCachedSnapshot(),
+           let decoded = try? JSONDecoder().decode(TopShelfHomeResponse.self, from: cachedData),
+           let content = buildSectionedContent(from: decoded, baseURL: cachedBase) {
+            return content
+        }
+
+        return nil
+    }
+
+    private func fetchFromServer(baseURL: String, session: URLSession) async -> (TopShelfHomeResponse, Data)? {
+        let endpoints = [
+            "\(baseURL)/api/topshelf",
+            "\(baseURL)/api/home?tab=for_you&avail=all"
+        ]
+        for endpoint in endpoints {
+            guard let url = URL(string: endpoint) else { continue }
+            do {
+                let (data, response) = try await session.data(from: url)
+                guard let http = response as? HTTPURLResponse else { continue }
+                if http.statusCode == 404 {
+                    // Older backend without /api/topshelf -> try /api/home fallback
+                    continue
+                }
+                guard (200...299).contains(http.statusCode) else {
+                    return nil
+                }
+                let decoded = try JSONDecoder().decode(TopShelfHomeResponse.self, from: data)
+                if !decoded.rows.isEmpty {
+                    return (decoded, data)
+                }
             } catch {
-                continue
+                // Connection refused / timeout on this server -> don't retry second path on dead host
+                return nil
             }
         }
         return nil
+    }
+
+    private func cacheSnapshot(data: Data, baseURL: String) {
+        let defaults = UserDefaults.standard
+        defaults.set(baseURL, forKey: lastServerKey)
+        // Only persist compact payloads (< 128 KB) to stay super light inside extension sandbox
+        if data.count <= 131_072 {
+            defaults.set(data, forKey: cachedPayloadKey)
+            defaults.set(baseURL, forKey: cachedBaseURLKey)
+        }
+    }
+
+    private func loadCachedSnapshot() -> (Data, String)? {
+        let defaults = UserDefaults.standard
+        guard let data = defaults.data(forKey: cachedPayloadKey),
+              let base = defaults.string(forKey: cachedBaseURLKey),
+              !base.isEmpty else {
+            return nil
+        }
+        return (data, base)
     }
 
     private func buildSectionedContent(from home: TopShelfHomeResponse, baseURL: String) -> TVTopShelfSectionedContent? {
@@ -132,7 +268,6 @@ final class ContentProvider: TVTopShelfContentProvider {
         }.first ?? home.rows.first(where: { $0.id != "continue_watching" && !$0.items.isEmpty })
 
         if let recRow = secondRow {
-            // Prefer items that are available on Plex and have artwork
             let sortedDTOs = recRow.items.sorted { a, b in
                 let aAvail = a.availability?.available == true ? 1 : 0
                 let bAvail = b.availability?.available == true ? 1 : 0
@@ -165,7 +300,7 @@ final class ContentProvider: TVTopShelfContentProvider {
         let item = TVTopShelfSectionedItem(identifier: identifier)
         item.imageShape = isContinueWatching ? .hdtv : .poster
 
-        // Format display title cleanly (e.g. "Bạn Gái Thiên Tài · S01E01" for CW episodes)
+        // Format display title cleanly (e.g. "100 Ngày Lừa Dối · S01E06" for CW episodes)
         if isContinueWatching, let s = dto.seasonNum, let e = dto.episodeNum, (s > 0 || e > 0) {
             let epCode = String(format: "S%02dE%02d", max(0, s), max(0, e))
             item.title = "\(rawTitle) · \(epCode)"
@@ -273,6 +408,12 @@ final class ContentProvider: TVTopShelfContentProvider {
 
     private func serverCandidates() -> [String] {
         var out: [String] = []
+        if let last = UserDefaults.standard.string(forKey: lastServerKey) {
+            let norm = normalizeBaseURL(last)
+            if !norm.isEmpty {
+                out.append(norm)
+            }
+        }
         if let list = Bundle.main.infoDictionary?["PlexFlixDefaultServers"] as? [String] {
             for raw in list {
                 let norm = normalizeBaseURL(raw)

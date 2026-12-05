@@ -27,6 +27,7 @@ private enum RootSheetItem: Identifiable {
 
 struct RootContainerView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var rootFocusNamespace
 
     private var activeRootSheet: Binding<RootSheetItem?> {
@@ -185,6 +186,11 @@ struct RootContainerView: View {
         }
         .task {
             await appState.bootstrap()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background || newPhase == .inactive {
+                appState.notifyTopShelfContentChanged(force: true)
+            }
         }
         .onOpenURL { url in
             appState.handleDeepLink(url)

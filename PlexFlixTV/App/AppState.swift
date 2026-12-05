@@ -53,6 +53,7 @@ final class AppState: ObservableObject {
     private var pollingTask: Task<Void, Never>? = nil
     private var toastTask: Task<Void, Never>? = nil
     private var lastPlayerClosedAt: Date = .distantPast
+    private var lastTopShelfNotifyAt: Date = .distantPast
     private var pendingDeepLink: URL? = nil
     private let snapshotKey = "plexflix_tvos_home_snapshot_v3"
 
@@ -126,6 +127,16 @@ final class AppState: ObservableObject {
         async let j: Void = refreshJobs()
         async let st: Void = refreshSettings()
         _ = await (f, s, c, j, st)
+        notifyTopShelfContentChanged(force: true)
+    }
+
+    func notifyTopShelfContentChanged(force: Bool = false) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastTopShelfNotifyAt) < 15.0 {
+            return
+        }
+        lastTopShelfNotifyAt = now
+        TVTopShelfContentProvider.topShelfContentDidChange()
     }
 
     // MARK: - Navigation & Feed Loading
@@ -202,6 +213,7 @@ final class AppState: ObservableObject {
             }
             if tab == "for_you" && avail == "all" {
                 persistSnapshot(res)
+                notifyTopShelfContentChanged(force: false)
             }
         } catch {
             if feed == nil {
