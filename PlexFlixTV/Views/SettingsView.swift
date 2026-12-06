@@ -26,6 +26,7 @@ struct SettingsView: View {
 
     @State private var seekBackwardSec: Int = 10
     @State private var seekForwardSec: Int = 30
+    @State private var playerEngine: PlaybackEngineChoice = .appleNative
     @State private var displayMode: PlaybackDisplayMode = .lock60Hz
     @State private var videoQuality: VideoQualityProfile = .infuseSmooth
     @State private var autoPlayNext: Bool = true
@@ -228,6 +229,38 @@ struct SettingsView: View {
                             .padding(.vertical, 10)
                         }
                         .scrollClipDisabled()
+                    }
+                    .focusSection()
+
+                    // Động cơ phát mặc định (Tự động khớp tiếng chuẩn Infuse)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Động cơ phát mặc định")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundColor(PFTheme.textSecondary)
+
+                        HStack(spacing: 12) {
+                            ForEach(PlaybackEngineChoice.allCases) { choice in
+                                Button {
+                                    playerEngine = choice
+                                    UserDefaults.standard.set(choice.rawValue, forKey: PFPrefsKey.playerEngine)
+                                } label: {
+                                    Text(choice.shortLabel)
+                                }
+                                .buttonStyle(
+                                    CinemaChipButtonStyle(
+                                        isSelected: playerEngine == choice,
+                                        activeColor: choice == .appleNative ? PFTheme.greenSolid : PFTheme.nas,
+                                        activeTextColor: choice == .appleNative ? .white : .black
+                                    )
+                                )
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+
+                        Text(playerEngine.title)
+                            .font(.system(size: 18))
+                            .foregroundColor(PFTheme.textMuted)
                     }
                     .focusSection()
 
@@ -844,6 +877,10 @@ struct SettingsView: View {
     // MARK: - Settings Data & Actions
 
     private func loadLocalDisplayMode() {
+        if let rawEngine = UserDefaults.standard.string(forKey: PFPrefsKey.playerEngine),
+           let parsedEngine = PlaybackEngineChoice(rawValue: rawEngine) {
+            playerEngine = parsedEngine
+        }
         if let raw = UserDefaults.standard.string(forKey: Self.displayModeKey),
            let parsed = PlaybackDisplayMode(rawValue: raw) {
             displayMode = parsed
@@ -900,6 +937,7 @@ struct SettingsView: View {
         defer { savingSettings = false }
 
         // Persist local Apple TV preferences using shared PFPrefsKey constants
+        UserDefaults.standard.set(playerEngine.rawValue, forKey: PFPrefsKey.playerEngine)
         UserDefaults.standard.set(displayMode.rawValue, forKey: PFPrefsKey.displayMode)
         UserDefaults.standard.set(videoQuality.rawValue, forKey: PFPrefsKey.videoQuality)
         UserDefaults.standard.set(seekBackwardSec, forKey: PFPrefsKey.seekBackSec)

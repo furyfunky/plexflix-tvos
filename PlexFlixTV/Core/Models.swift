@@ -1976,6 +1976,7 @@ struct RemoveContinueResponse: Codable {
 // MARK: - Unified UserDefaults Keys (Shared across SettingsView & PlayerViewModel)
 
 enum PFPrefsKey {
+    static let playerEngine = "plexflix_tvos_player_engine_v1"
     static let displayMode = "plexflix_tvos_display_mode_v1"
     static let videoQuality = "plexflix_tvos_video_quality_v2"
     static let seekBackSec = "plexflix_tvos_seek_back_sec_v1"
@@ -1988,6 +1989,54 @@ enum PFPrefsKey {
 }
 
 // MARK: - Player Preferences & Modes
+
+enum PlaybackEngineChoice: String, CaseIterable, Identifiable {
+    case appleNative = "apple_native"
+    case mpv = "mpv"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .appleNative: return "Apple Native"
+        case .mpv: return "MPV"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .appleNative: return "Apple Native (Chuẩn Infuse) — Tự động khớp tiếng OS, Dolby Atmos & HDR10/DoVi"
+        case .mpv: return "MPV — Đa định dạng (AV1/VP9, phụ đề ảnh PGS, 60fps nội suy)"
+        }
+    }
+}
+
+struct AppleHLSSessionResponse: Decodable {
+    let ok: Bool
+    let fallbackMpv: Bool?
+    let reason: String?
+    let sessionId: String?
+    let playlistUrl: String?
+    let startSec: Double?
+    let videoCodec: String?
+    let audioCodec: String?
+    let audioCopied: Bool?
+    let audioChannels: Int?
+    let embeddedSubs: [String: String]?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, reason
+        case fallbackMpv = "fallback_mpv"
+        case sessionId = "session_id"
+        case playlistUrl = "playlist_url"
+        case startSec = "start_sec"
+        case videoCodec = "video_codec"
+        case audioCodec = "audio_codec"
+        case audioCopied = "audio_copied"
+        case audioChannels = "audio_channels"
+        case embeddedSubs = "embedded_subs"
+    }
+}
 
 enum VideoQualityProfile: String, CaseIterable, Identifiable {
     case infuseSmooth = "infuse_smooth"

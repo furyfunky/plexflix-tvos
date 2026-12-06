@@ -108,11 +108,11 @@ private final class PFPlayerRemoteCaptureController: UIViewController, UIGesture
         guard isCaptureActive else { return false }
 
         if gestureRecognizer === horizontalPan {
-            // Only engage continuous analog scrub when PAUSED and thumb moves predominantly horizontally!
+            // Only engage continuous analog scrub when PAUSED and thumb moves clearly horizontally
+            // (never hijack vertical swipe-down to open Control Menu!)
             guard isPausedForScrub else { return false }
             let vel = (gestureRecognizer as? UIPanGestureRecognizer)?.velocity(in: captureView) ?? .zero
-            if abs(vel.x) < 12 && abs(vel.y) < 12 { return true }
-            return abs(vel.x) >= abs(vel.y) * 1.15
+            return abs(vel.x) > 15 && abs(vel.x) >= abs(vel.y) * 1.4
         }
 
         if gestureRecognizer === swipeLeft || gestureRecognizer === swipeRight {
@@ -338,10 +338,16 @@ struct PlayerScreenView: View {
 
     var body: some View {
         ZStack {
-            // Layer 0: Native Metal / MoltenVK / VideoToolbox Direct Play Canvas
+            // Layer 0: Dual-Engine Cinema Canvas (Apple Native AVPlayer OS-Sync default, libmpv fallback/option)
             Color.black.ignoresSafeArea()
-            MPVMetalPlayerView(coordinator: vm)
-                .ignoresSafeArea()
+            if vm.activeEngine == .appleNative {
+                AppleNativePlayerView(coordinator: vm)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            } else {
+                MPVMetalPlayerView(coordinator: vm)
+                    .ignoresSafeArea()
+            }
 
             // Native UIKit Siri Remote Capture Surface (Clickpad arrows + Continuous Analog Touchpad Scrub when paused!)
             PFPlayerRemoteCaptureView(
@@ -367,6 +373,28 @@ struct PlayerScreenView: View {
             .focused($focusTarget, equals: .videoCanvas)
             .allowsHitTesting(isCanvasCaptureActive)
             .zIndex(1)
+
+            // Layer 0.5: Cinema WebVTT Subtitle Renderer for Apple Native AVPlayer
+            if vm.activeEngine == .appleNative {
+                let displaySubText: String? = {
+                    if let active = vm.activeSubtitleText, !active.isEmpty {
+                        return active
+                    }
+                    if vm.showSubtitleStyleOverlay {
+                        return "Phụ đề xem trước · PlexFlix Cinema"
+                    }
+                    return nil
+                }()
+                if let subText = displaySubText {
+                    CinemaSubtitleOverlayView(
+                        text: subText,
+                        style: vm.subStyle,
+                        hudLiftPct: vm.currentSubtitleHudLiftPct
+                    )
+                    .ignoresSafeArea()
+                    .zIndex(4)
+                }
+            }
 
             // Subtle bottom-weighted backdrop ONLY when Layer 3 Control Menu is explicitly open
             if vm.showControlMenu && !vm.showSubtitleStyleOverlay {
@@ -736,11 +764,17 @@ struct PlayerScreenView: View {
         let aCodec = !vm.stats.audioCodec.isEmpty ? vm.stats.audioCodec.uppercased() : (ver?.audioCodec.uppercased() ?? "AUDIO")
         let aCh = vm.stats.audioChannels > 0 ? vm.stats.audioChannels : (ver?.audioChannels ?? 2)
         let aSr = vm.stats.sampleRate > 0 ? "\(vm.stats.sampleRate)Hz" : "48000Hz"
-        let hwdecStr = vm.stats.hwdec.isEmpty ? "VideoToolbox" : "VideoToolbox (\(vm.stats.hwdec))"
+        let isAppleNative = vm.activeEngine == .appleNative
+        let hwdecStr = isAppleNative
+            ? "Apple AVFoundation (VideoToolbox)"
+            : (vm.stats.hwdec.isEmpty ? "VideoToolbox" : "VideoToolbox (\(vm.stats.hwdec))")
 
         let modeHeader: String
         let modeColor: Color
-        if vm.useCompatRemuxFallback {
+        if isAppleNative {
+            modeHeader = "● \(vm.activeStreamRouteLabel.uppercased()) · OS HARDWARE A/V SYNC"
+            modeColor = PFTheme.green
+        } else if vm.useCompatRemuxFallback {
             modeHeader = "● COMPAT STREAM (1080p H.264 Fallback)"
             modeColor = PFTheme.amber
         } else if vm.displayMode == .smooth60fps {
@@ -757,13 +791,19 @@ struct PlayerScreenView: View {
             ? "GPU \(vm.stats.tscale.isEmpty ? "oversample" : vm.stats.tscale) ON"
             : "OFF"
         let matchTag = vm.stats.matchFrameRateEnabled ? "MatchHz: BẬT" : "MatchHz: TẮT"
-        let motionLine = String(format: "Motion: %@ · Interp: %@ @ %.2fHz (%@ · Mistimed: %d)", syncModeStr, interpStr, dispHz, matchTag, vm.stats.mistimedFrames)
+        let motionLine = isAppleNative
+            ? String(format: "Sync: Apple OS Hardware Lip-Sync @ %.2fHz (%@)", dispHz, matchTag)
+            : String(format: "Motion: %@ · Interp: %@ @ %.2fHz (%@ · Mistimed: %d)", syncModeStr, interpStr, dispHz, matchTag, vm.stats.mistimedFrames)
         let scalerStr = vm.stats.scalerName.isEmpty ? (vm.is4KContent ? "bilinear" : "spline36") : vm.stats.scalerName
-        let fastTag = vm.stats.is4KFastPath ? "⚡ 4K Fast Path (Chuẩn Infuse)" : "\(vm.videoQualityProfile.shortLabel) (\(scalerStr)\(vm.stats.debandEnabled ? " + Deband" : ""))"
+        let fastTag = isAppleNative
+            ? "Apple Native Zero-Transcode fMP4 (Chuẩn Infuse)"
+            : (vm.stats.is4KFastPath ? "⚡ 4K Fast Path (Chuẩn Infuse)" : "\(vm.videoQualityProfile.shortLabel) (\(scalerStr)\(vm.stats.debandEnabled ? " + Deband" : ""))")
         let qualityLine = "Pipeline: \(fastTag)"
-        let outChLabel = vm.stats.outputAudioChannels >= 8 ? "7.1 LPCM" : (vm.stats.outputAudioChannels >= 6 ? "5.1 LPCM" : "LPCM \(max(2, vm.stats.outputAudioChannels))ch")
+        let outChLabel = vm.stats.outputAudioChannels >= 8 ? "7.1" : (vm.stats.outputAudioChannels >= 6 ? "5.1" : "\(max(2, vm.stats.outputAudioChannels))ch")
         let aoLabel = vm.stats.audioDriver.isEmpty ? "audiounit" : vm.stats.audioDriver
-        let syncLine = String(format: "Audio: %@ · %dch · %@ → %@ [%@] · A-V: %+.0fms · OutLat: %.0fms", aCodec, aCh, aSr, outChLabel, aoLabel, vm.stats.avSyncMs, vm.stats.outputLatencyMs)
+        let syncLine = isAppleNative
+            ? String(format: "Audio: %@ · %dch · %@ → %@ [%@] · A-V: OS Auto · OutLat: %.0fms", aCodec, aCh, aSr, outChLabel, aoLabel, vm.stats.outputLatencyMs)
+            : String(format: "Audio: %@ · %dch · %@ → %@ LPCM [%@] · A-V: %+.0fms · OutLat: %.0fms", aCodec, aCh, aSr, outChLabel, aoLabel, vm.stats.avSyncMs, vm.stats.outputLatencyMs)
 
         return VStack(alignment: .leading, spacing: 6) {
             Text(modeHeader)
@@ -1679,6 +1719,23 @@ private struct OptionsPickerOverlay: View {
         ) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 28) {
+                    // 0. Playback Engine (Apple Native Infuse-grade OS hardware A/V sync vs MPV)
+                    VStack(alignment: .leading, spacing: 12) {
+                        let engineDesc = (vm.preferredEngine == .appleNative && vm.activeEngine == .mpv)
+                            ? "Tự động dùng MPV cho nguồn hiện tại"
+                            : vm.preferredEngine.title
+                        sectionHeader("ĐỘNG CƠ PHÁT (TỰ ĐỘNG KHỚP TIẾNG)", value: engineDesc)
+                        HStack(spacing: 14) {
+                            ForEach(PlaybackEngineChoice.allCases) { choice in
+                                Button(choice.shortLabel) {
+                                    vm.setPlaybackEngine(choice)
+                                }
+                                .buttonStyle(CinemaChipButtonStyle(isSelected: vm.preferredEngine == choice))
+                                .focused($focusedOption, equals: "engine:\(choice.rawValue)")
+                            }
+                        }
+                    }
+
                     // 1. Display Mode (60Hz / Auto Hz / 60fps VAAPI)
                     VStack(alignment: .leading, spacing: 12) {
                         sectionHeader("CHẾ ĐỘ MÀN HÌNH & TẦN SỐ QUÉT", value: vm.displayMode.title)
@@ -1693,15 +1750,17 @@ private struct OptionsPickerOverlay: View {
                         }
                     }
 
-                    // 1B. Video Quality & GPU Pipeline (Infuse Smooth 4K vs Cinema Upscale vs Standard)
-                    VStack(alignment: .leading, spacing: 12) {
-                        sectionHeader("CHẤT LƯỢNG HÌNH ẢNH & PIPELINE 4K", value: vm.videoQualityProfile.title)
-                        HStack(spacing: 14) {
-                            ForEach(VideoQualityProfile.allCases) { profile in
-                                Button(profile.shortLabel) {
-                                    vm.setVideoQualityProfile(profile)
+                    // 1B. Video Quality & GPU Pipeline (MPV shader-specific)
+                    if vm.activeEngine == .mpv {
+                        VStack(alignment: .leading, spacing: 12) {
+                            sectionHeader("CHẤT LƯỢNG HÌNH ẢNH & PIPELINE 4K", value: vm.videoQualityProfile.title)
+                            HStack(spacing: 14) {
+                                ForEach(VideoQualityProfile.allCases) { profile in
+                                    Button(profile.shortLabel) {
+                                        vm.setVideoQualityProfile(profile)
+                                    }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: vm.videoQualityProfile == profile))
                                 }
-                                .buttonStyle(CinemaChipButtonStyle(isSelected: vm.videoQualityProfile == profile))
                             }
                         }
                     }
@@ -1748,20 +1807,38 @@ private struct OptionsPickerOverlay: View {
                         }
                     }
 
-                    // 3B. Audio/Video Lip-Sync Offset (fine-tune ±25ms / ±100ms if a TV/soundbar or release needs adjustment)
+                    // 3B. Audio/Video Lip-Sync (OS Auto on Apple Native, manual ±25ms / ±100ms on MPV)
                     VStack(alignment: .leading, spacing: 12) {
                         sectionHeader("ĐỒNG BỘ ÂM THANH (A/V SYNC)", value: vm.formattedAudioOffsetLabel)
-                        HStack(spacing: 12) {
-                            Button("-100ms") { vm.adjustAudioOffset(deltaSec: -0.100) }
-                                .buttonStyle(CinemaChipButtonStyle(isSelected: false))
-                            Button("-25ms") { vm.adjustAudioOffset(deltaSec: -0.025) }
-                                .buttonStyle(CinemaChipButtonStyle(isSelected: false))
-                            Button("0ms") { vm.setAudioOffset(0.0) }
-                                .buttonStyle(CinemaChipButtonStyle(isSelected: abs(vm.audioOffsetSec) < 0.001))
-                            Button("+25ms") { vm.adjustAudioOffset(deltaSec: 0.025) }
-                                .buttonStyle(CinemaChipButtonStyle(isSelected: false))
-                            Button("+100ms") { vm.adjustAudioOffset(deltaSec: 0.100) }
-                                .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                        if vm.activeEngine == .appleNative {
+                            HStack(spacing: 10) {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .foregroundColor(PFTheme.green)
+                                    .font(.system(size: 20, weight: .bold))
+                                Text("Tự động cân chỉnh phần cứng bởi Apple TV (Wireless Audio Sync & HDMI)")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundColor(PFTheme.textSecondary)
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .background(PFTheme.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(PFTheme.green.opacity(0.32), lineWidth: 1)
+                            )
+                        } else {
+                            HStack(spacing: 12) {
+                                Button("-100ms") { vm.adjustAudioOffset(deltaSec: -0.100) }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                                Button("-25ms") { vm.adjustAudioOffset(deltaSec: -0.025) }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                                Button("0ms") { vm.setAudioOffset(0.0) }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: abs(vm.audioOffsetSec) < 0.001))
+                                Button("+25ms") { vm.adjustAudioOffset(deltaSec: 0.025) }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                                Button("+100ms") { vm.adjustAudioOffset(deltaSec: 0.100) }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                            }
                         }
                     }
 
@@ -1881,7 +1958,7 @@ private struct OptionsPickerOverlay: View {
         }
         .onAppear {
             DispatchQueue.main.async {
-                focusedOption = "mode:\(vm.displayMode.rawValue)"
+                focusedOption = "engine:\(vm.preferredEngine.rawValue)"
             }
         }
     }

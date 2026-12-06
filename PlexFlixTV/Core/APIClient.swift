@@ -377,6 +377,52 @@ final class APIClient {
         return try await request("/api/playback/\(sid)/\(rk)", timeout: 25)
     }
 
+    func startAppleHLS(
+        serverId: String,
+        ratingKey: String,
+        partId: String,
+        start: Double,
+        audioOrdinal: Int,
+        clientKey: String
+    ) async throws -> AppleHLSSessionResponse {
+        let sid = serverId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? serverId
+        let rk = ratingKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ratingKey
+        let pid = partId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? partId
+        var comps = URLComponents()
+        comps.path = "/api/apple-hls/\(sid)/\(rk)/\(pid)/session"
+        comps.queryItems = [
+            URLQueryItem(name: "start", value: String(format: "%.3f", max(0.0, start))),
+            URLQueryItem(name: "audio_ordinal", value: String(max(0, audioOrdinal))),
+            URLQueryItem(name: "client_key", value: clientKey)
+        ]
+        return try await request(comps.string ?? "/api/apple-hls/\(sid)/\(rk)/\(pid)/session", timeout: 25)
+    }
+
+    func stopAppleHLS(sessionId: String) async {
+        let sid = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
+        guard !sid.isEmpty else { return }
+        let _: SimpleOKResponse? = try? await request("/api/apple-hls/s/\(sid)", method: "DELETE", timeout: 6)
+    }
+
+    func fetchSubtitleVTT(pathOrURL: String) async throws -> (text: String, isComplete: Bool) {
+        guard let url = resolveURL(pathOrURL) else {
+            throw PFAPIError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 25
+        req.setValue("text/vtt, text/plain, */*", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw PFAPIError.httpError(code, "Không tải được phụ đề WebVTT")
+        }
+        let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        let hlsFlag = http.value(forHTTPHeaderField: "X-HLS-Complete")
+        // Non-HLS endpoints omit X-HLS-Complete and return full VTT once -> treat as complete
+        let isComplete = (hlsFlag == nil) || (hlsFlag == "1")
+        return (text, isComplete)
+    }
+
     @discardableResult
     func reportProgress(
         serverId: String,
