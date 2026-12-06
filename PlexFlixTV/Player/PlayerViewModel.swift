@@ -380,6 +380,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     private var toastHideTask: Task<Void, Never>?
     private var appleHLSStartTask: Task<Void, Never>?
     private var vttPollTask: Task<Void, Never>?
+    private var idlePauseStartDate: Date?
 
     // UserDefaults Keys (shared with SettingsView via PFPrefsKey)
     private static let udDisplayModeKey = PFPrefsKey.displayMode
@@ -404,6 +405,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         loadSubtitleOffsetForCurrentMedia()
         rebuildResolvedTrackLists()
         startTicker()
+        refreshIdleTimer()
     }
 
     deinit {
@@ -435,11 +437,61 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         return Self.appleNativeVideoCodecs.contains(raw)
     }
 
+    private static func scoreSavedSubtitleMatch(
+        title: String,
+        langCode: String,
+        isForced: Bool,
+        prefs: EffectiveTrackPrefs
+    ) -> Int {
+        let wantLang = normalizeAscii(prefs.subLang)
+        let wantHint = normalizeAscii(prefs.subTitleHint)
+        let cLang = normalizeAscii(langCode)
+        let cTitle = normalizeAscii(title)
+        var sc = 0
+        if !wantHint.isEmpty && cTitle == wantHint { sc += 100 }
+        if !wantLang.isEmpty && !cLang.isEmpty {
+            let c2 = canonicalLang2(cLang)
+            let w2 = canonicalLang2(wantLang)
+            if cLang == wantLang || (!c2.isEmpty && c2 == w2) {
+                sc += 50
+            }
+        }
+        if isForced == prefs.subForced { sc += 10 }
+        return sc
+    }
+
+    private func savedSubtitleRequiresMPV(for version: MediaVersionInfo?) -> Bool {
+        guard let streams = version?.subtitleStreams, !streams.isEmpty else { return false }
+        if let wanted = pendingSubtitleKey {
+            if wanted == "off" { return false }
+            let wantedStreamId = wanted.contains(":") ? String(wanted.split(separator: ":").last ?? "") : ""
+            if !wantedStreamId.isEmpty,
+               let matched = streams.first(where: { $0.id == wantedStreamId }) {
+                return matched.imageBased
+            }
+        }
+        let prefs = trackPrefsMemory
+        guard prefs.subSet, !prefs.subDisabled else { return false }
+        var bestStream: SubtitleStreamInfo?
+        var bestScore = 0
+        for cand in streams {
+            let title = cand.displayTitle.isEmpty ? cand.title : cand.displayTitle
+            let lang = !cand.languageCode.isEmpty ? cand.languageCode : (cand.languageTag ?? cand.language)
+            let sc = Self.scoreSavedSubtitleMatch(title: title, langCode: lang, isForced: cand.forced, prefs: prefs)
+            if sc > bestScore {
+                bestScore = sc
+                bestStream = cand
+            }
+        }
+        return bestScore >= 40 && bestStream?.imageBased == true
+    }
+
     private func computeEffectiveEngine() -> PlaybackEngineChoice {
         if preferredEngine == .mpv { return .mpv }
         if isServerRemuxActive { return .mpv }
         if didFallbackToMPVForCurrentFile { return .mpv }
         if !isAppleNativeVideoCompatible(currentVersion) { return .mpv }
+        if savedSubtitleRequiresMPV(for: currentVersion) { return .mpv }
         return .appleNative
     }
 
@@ -650,6 +702,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             pushSubtitleStyleToMPV()
             reportDualProgress(state: "playing", force: true)
         }
+        refreshIdleTimer()
     }
 
     func mpvDidChangeBuffering(_ buffering: Bool) {
@@ -2116,6 +2169,33 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         }
     }
 
+    private func smartDefaultSubtitle(in candidates: [ResolvedSubtitleOption]) -> ResolvedSubtitleOption? {
+        func pickBest(_ subset: [ResolvedSubtitleOption]) -> ResolvedSubtitleOption? {
+            guard !subset.isEmpty else { return nil }
+            return subset.first(where: { $0.isExternal })
+                ?? subset.first(where: { $0.plexStream?.selected == true })
+                ?? subset.first
+        }
+        return pickBest(candidates.filter { $0.isVietnamese && !$0.isForced })
+            ?? pickBest(candidates.filter { $0.isVietnamese && $0.isForced })
+            ?? pickBest(candidates.filter { $0.isEnglish && !$0.isForced })
+            ?? pickBest(candidates.filter { $0.isEnglish && $0.isForced })
+    }
+
+    private func bestSavedSubtitleOption(in candidates: [ResolvedSubtitleOption], prefs: EffectiveTrackPrefs) -> ResolvedSubtitleOption? {
+        var bestSaved: ResolvedSubtitleOption?
+        var bestScore = 0
+        for cand in candidates {
+            let title = cand.plexStream?.displayTitle.isEmpty == false ? (cand.plexStream?.displayTitle ?? "") : cand.label
+            let sc = Self.scoreSavedSubtitleMatch(title: title, langCode: cand.langCode, isForced: cand.isForced, prefs: prefs)
+            if sc > bestScore {
+                bestScore = sc
+                bestSaved = cand
+            }
+        }
+        return bestScore >= 40 ? bestSaved : nil
+    }
+
     private func maybeAutoSelectAppleNativeSubtitle() {
         guard activeEngine == .appleNative, !didUserPickSubManually, !didAutoSelectSubForCurrentFile else { return }
         didAutoSelectSubForCurrentFile = true
@@ -2138,8 +2218,15 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             }
             let wantedStreamId = wanted.contains(":") ? String(wanted.split(separator: ":").last ?? "") : ""
             if let matched = resolvedSubtitleTracks.first(where: { $0.id == wanted })
-                ?? resolvedSubtitleTracks.first(where: { !wantedStreamId.isEmpty && $0.plexStream?.id == wantedStreamId }),
-               matched.plexStream?.imageBased != true {
+                ?? resolvedSubtitleTracks.first(where: { !wantedStreamId.isEmpty && $0.plexStream?.id == wantedStreamId }) {
+                if matched.plexStream?.imageBased == true {
+                    if !didFallbackToMPVForCurrentFile {
+                        didFallbackToMPVForCurrentFile = true
+                        pendingSubtitleKey = matched.id
+                        startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
+                    }
+                    return
+                }
                 selectedSubtitleKey = matched.id
                 rebuildResolvedTrackLists()
                 loadAppleNativeSubtitle(for: matched)
@@ -2147,16 +2234,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             }
         }
 
-        // Only auto-pick text-based subtitles in Apple Native mode (PGS remains selectable manually -> switches to MPV)
-        let textTracks = resolvedSubtitleTracks.filter { $0.plexStream?.imageBased != true }
-        guard !textTracks.isEmpty else {
-            selectedSubtitleKey = "off"
-            activeSubtitleText = nil
-            rebuildResolvedTrackLists()
-            return
-        }
-
-        // 2. Honor saved per-movie / per-series subtitle preference
+        // 2. Honor saved per-movie / per-series subtitle preference (including PGS/VobSub bitmap subs -> switch to MPV)
         let prefs = trackPrefsMemory
         if prefs.subSet {
             if prefs.subDisabled {
@@ -2166,47 +2244,34 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 rebuildResolvedTrackLists()
                 return
             }
-            let wantLang = Self.normalizeAscii(prefs.subLang)
-            let wantHint = Self.normalizeAscii(prefs.subTitleHint)
-            let wantForced = prefs.subForced
-            var bestSaved: ResolvedSubtitleOption?
-            var bestScore = 0
-            for cand in textTracks {
-                let cLang = Self.normalizeAscii(cand.langCode)
-                let cTitle = Self.normalizeAscii(cand.plexStream?.displayTitle.isEmpty == false ? (cand.plexStream?.displayTitle ?? "") : cand.label)
-                var sc = 0
-                if !wantHint.isEmpty && cTitle == wantHint { sc += 100 }
-                if !wantLang.isEmpty && !cLang.isEmpty {
-                    if cLang == wantLang || (wantLang.count >= 2 && cLang.hasPrefix(String(wantLang.prefix(2)))) {
-                        sc += 50
-                    }
-                }
-                if cand.isForced == wantForced { sc += 10 }
-                if sc > bestScore {
-                    bestScore = sc
-                    bestSaved = cand
-                }
-            }
-            if let bestSaved, bestScore >= 40 {
-                selectedSubtitleKey = bestSaved.id
-                rebuildResolvedTrackLists()
-                loadAppleNativeSubtitle(for: bestSaved)
+            if let bestAll = bestSavedSubtitleOption(in: resolvedSubtitleTracks, prefs: prefs),
+               bestAll.plexStream?.imageBased == true,
+               !didFallbackToMPVForCurrentFile {
+                didFallbackToMPVForCurrentFile = true
+                pendingSubtitleKey = bestAll.id
+                startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
                 return
             }
         }
 
-        // 3. Smart priority: non-forced Vietnamese > forced Vietnamese > non-forced English > forced English
-        func pickBest(_ candidates: [ResolvedSubtitleOption]) -> ResolvedSubtitleOption? {
-            guard !candidates.isEmpty else { return nil }
-            return candidates.first(where: { $0.isExternal })
-                ?? candidates.first(where: { $0.plexStream?.selected == true })
-                ?? candidates.first
+        let textTracks = resolvedSubtitleTracks.filter { $0.plexStream?.imageBased != true }
+        guard !textTracks.isEmpty else {
+            selectedSubtitleKey = "off"
+            activeSubtitleText = nil
+            rebuildResolvedTrackLists()
+            return
         }
 
-        let best = pickBest(textTracks.filter { $0.isVietnamese && !$0.isForced })
-            ?? pickBest(textTracks.filter { $0.isVietnamese && $0.isForced })
-            ?? pickBest(textTracks.filter { $0.isEnglish && !$0.isForced })
-            ?? pickBest(textTracks.filter { $0.isEnglish && $0.isForced })
+        if prefs.subSet, !prefs.subDisabled,
+           let bestSaved = bestSavedSubtitleOption(in: textTracks, prefs: prefs) {
+            selectedSubtitleKey = bestSaved.id
+            rebuildResolvedTrackLists()
+            loadAppleNativeSubtitle(for: bestSaved)
+            return
+        }
+
+        // 3. Smart priority: non-forced Vietnamese > forced Vietnamese > non-forced English > forced English
+        let best = smartDefaultSubtitle(in: textTracks)
 
         if let best {
             selectedSubtitleKey = best.id
@@ -2443,28 +2508,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 controller?.setSubtitleTrack(id: nil)
                 return
             }
-            let wantLang = Self.normalizeAscii(prefs.subLang)
-            let wantHint = Self.normalizeAscii(prefs.subTitleHint)
-            let wantForced = prefs.subForced
-            var bestSaved: ResolvedSubtitleOption?
-            var bestScore = 0
-            for cand in resolvedSubtitleTracks {
-                let cLang = Self.normalizeAscii(cand.langCode)
-                let cTitle = Self.normalizeAscii(cand.plexStream?.displayTitle.isEmpty == false ? (cand.plexStream?.displayTitle ?? "") : cand.label)
-                var sc = 0
-                if !wantHint.isEmpty && cTitle == wantHint { sc += 100 }
-                if !wantLang.isEmpty && !cLang.isEmpty {
-                    if cLang == wantLang || (wantLang.count >= 2 && cLang.hasPrefix(String(wantLang.prefix(2)))) {
-                        sc += 50
-                    }
-                }
-                if cand.isForced == wantForced { sc += 10 }
-                if sc > bestScore {
-                    bestScore = sc
-                    bestSaved = cand
-                }
-            }
-            if let bestSaved, bestScore >= 40 {
+            if let bestSaved = bestSavedSubtitleOption(in: resolvedSubtitleTracks, prefs: prefs) {
                 selectedSubtitleKey = bestSaved.id
                 if !bestSaved.isSelected {
                     controller?.setSubtitleTrack(id: bestSaved.mpvTrackId)
@@ -2474,17 +2518,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         }
 
         // 3. Smart priority: non-forced Vietnamese > forced Vietnamese > non-forced English > forced English
-        func pickBest(_ candidates: [ResolvedSubtitleOption]) -> ResolvedSubtitleOption? {
-            guard !candidates.isEmpty else { return nil }
-            return candidates.first(where: { $0.isExternal })
-                ?? candidates.first(where: { $0.plexStream?.selected == true })
-                ?? candidates.first
-        }
-
-        let best = pickBest(resolvedSubtitleTracks.filter { $0.isVietnamese && !$0.isForced })
-            ?? pickBest(resolvedSubtitleTracks.filter { $0.isVietnamese && $0.isForced })
-            ?? pickBest(resolvedSubtitleTracks.filter { $0.isEnglish && !$0.isForced })
-            ?? pickBest(resolvedSubtitleTracks.filter { $0.isEnglish && $0.isForced })
+        let best = smartDefaultSubtitle(in: resolvedSubtitleTracks)
 
         let currentSel = resolvedSubtitleTracks.first(where: { $0.isSelected })
         if let best {
@@ -2493,9 +2527,12 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 controller?.setSubtitleTrack(id: best.mpvTrackId)
             }
         } else if let currentSel, currentSel.isForced {
-            if let nonForced = pickBest(resolvedSubtitleTracks.filter { !$0.isForced }) {
-                selectedSubtitleKey = nonForced.id
-                controller?.setSubtitleTrack(id: nonForced.mpvTrackId)
+            let nonForced = resolvedSubtitleTracks.filter { !$0.isForced }
+            if let picked = nonForced.first(where: { $0.isExternal })
+                ?? nonForced.first(where: { $0.plexStream?.selected == true })
+                ?? nonForced.first {
+                selectedSubtitleKey = picked.id
+                controller?.setSubtitleTrack(id: picked.mpvTrackId)
             }
         }
     }
@@ -2967,10 +3004,46 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
     // MARK: - Stop & Exit
 
+    func refreshIdleTimer() {
+        if isStoppedOrExited {
+            idlePauseStartDate = nil
+            if UIApplication.shared.isIdleTimerDisabled {
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+            return
+        }
+
+        let isActivelyUsingPlayer = isPlaying
+            || isBuffering
+            || isPausedScrubbing
+            || activeSheet != nil
+            || showControlMenu
+            || showNextEpisodeCountdown
+
+        let shouldDisableIdleTimer: Bool
+        if isActivelyUsingPlayer {
+            idlePauseStartDate = nil
+            shouldDisableIdleTimer = true
+        } else {
+            let pauseStart = idlePauseStartDate ?? Date()
+            if idlePauseStartDate == nil {
+                idlePauseStartDate = pauseStart
+            }
+            // Keep screen awake during short pauses (< 5 min); allow Screen Saver only if left idle paused longer.
+            shouldDisableIdleTimer = Date().timeIntervalSince(pauseStart) < 300.0
+        }
+
+        if UIApplication.shared.isIdleTimerDisabled != shouldDisableIdleTimer {
+            UIApplication.shared.isIdleTimerDisabled = shouldDisableIdleTimer
+        }
+    }
+
     func stopAndExit() {
         guard !isStoppedOrExited else { return }
         isStoppedOrExited = true
         streamGeneration += 1
+        idlePauseStartDate = nil
+        UIApplication.shared.isIdleTimerDisabled = false
 
         tickerTask?.cancel()
         bufferingDelayTask?.cancel()
@@ -3006,6 +3079,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     private func onTick() {
+        refreshIdleTimer()
         let posSec = currentTimeSec
         let posMs = Int64(posSec * 1000.0)
 

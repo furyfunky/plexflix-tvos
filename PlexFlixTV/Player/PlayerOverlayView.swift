@@ -564,6 +564,7 @@ struct PlayerScreenView: View {
             handleExitCommand()
         }
         .onAppear {
+            vm.refreshIdleTimer()
             DispatchQueue.main.async {
                 focusTarget = .videoCanvas
             }
@@ -629,8 +630,13 @@ struct PlayerScreenView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background && vm.isPlaying {
-                vm.togglePlayPause()
+            if phase == .background {
+                if vm.isPlaying {
+                    vm.togglePlayPause()
+                }
+                UIApplication.shared.isIdleTimerDisabled = false
+            } else if phase == .active {
+                vm.refreshIdleTimer()
             }
         }
         .onDisappear {

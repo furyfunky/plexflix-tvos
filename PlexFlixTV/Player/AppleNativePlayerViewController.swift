@@ -75,15 +75,8 @@ final class AppleNativePlayerViewController: UIViewController {
         }
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        UIApplication.shared.isIdleTimerDisabled = true
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        UIApplication.shared.isIdleTimerDisabled = false
-    }
+    // Idle timer ownership is centralized in PlayerViewModel + PlayerScreenView so
+    // switching between Apple Native and MPV never races on UIApplication.shared.isIdleTimerDisabled.
 
     // MARK: - Audio Session (Let tvOS CoreAudio + Wireless Audio Sync + Dolby Atmos negotiate natively!)
 
@@ -384,7 +377,6 @@ final class AppleNativePlayerViewController: UIViewController {
     func shutdown() {
         guard !isShutDown else { return }
         isShutDown = true
-        UIApplication.shared.isIdleTimerDisabled = false
         clearItemObservers()
         if let obs = timeObserver {
             player.removeTimeObserver(obs)

@@ -913,7 +913,6 @@ final class MPVMetalViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        UIApplication.shared.isIdleTimerDisabled = true
         startDisplayHzCalibration()
         if let pending = pendingDisplayCriteria {
             applyDisplayCriteriaOnMain(mode: pending.mode, fps: pending.fps, isHDR: pending.isHDR)
@@ -925,7 +924,6 @@ final class MPVMetalViewController: UIViewController {
         postSwitchRecalibrationTask?.cancel()
         postSwitchRecalibrationTask = nil
         stopDisplayHzCalibration()
-        UIApplication.shared.isIdleTimerDisabled = false
         resetDisplayCriteriaOnMain()
     }
 
@@ -1208,7 +1206,6 @@ final class MPVMetalViewController: UIViewController {
         postSwitchRecalibrationTask?.cancel()
         postSwitchRecalibrationTask = nil
         stopDisplayHzCalibration()
-        UIApplication.shared.isIdleTimerDisabled = false
         resetDisplayCriteriaOnMain()
         engine.shutdownSync()
     }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import TVServices
 
@@ -6,7 +7,11 @@ import TVServices
 private struct LossyArray<Element: Decodable>: Decodable {
     let elements: [Element]
 
-    private struct EmptyDecodable: Decodable {}
+    private struct SkipAnyDecodable: Decodable {
+        init(from decoder: Decoder) throws {
+            _ = try? decoder.singleValueContainer()
+        }
+    }
 
     init(from decoder: Decoder) throws {
         var container = try decoder.unkeyedContainer()
@@ -15,7 +20,7 @@ private struct LossyArray<Element: Decodable>: Decodable {
             if let item = try? container.decode(Element.self) {
                 out.append(item)
             } else {
-                _ = try? container.decode(EmptyDecodable.self)
+                _ = try? container.decode(SkipAnyDecodable.self)
             }
         }
         self.elements = out
@@ -121,7 +126,7 @@ final class ContentProvider: TVTopShelfContentProvider {
         cfg.timeoutIntervalForRequest = 4.0
         cfg.timeoutIntervalForResource = 5.5
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cfg.httpAdditionalHeaders = ["User-Agent": "PlexFlixTopShelf/15"]
+        cfg.httpAdditionalHeaders = ["User-Agent": "PlexFlixTopShelf/19"]
         return URLSession(configuration: cfg)
     }()
 
@@ -130,14 +135,25 @@ final class ContentProvider: TVTopShelfContentProvider {
         cfg.timeoutIntervalForRequest = 2.8
         cfg.timeoutIntervalForResource = 3.5
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cfg.httpAdditionalHeaders = ["User-Agent": "PlexFlixTopShelf/15"]
+        cfg.httpAdditionalHeaders = ["User-Agent": "PlexFlixTopShelf/19"]
+        return URLSession(configuration: cfg)
+    }()
+
+    private lazy var imgSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.0
+        cfg.timeoutIntervalForResource = 2.8
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpAdditionalHeaders = ["User-Agent": "PlexFlixTopShelf/19"]
         return URLSession(configuration: cfg)
     }()
 
     override func loadTopShelfContent(completionHandler: @escaping (TVTopShelfContent?) -> Void) {
         Task {
             let content = await fetchSectionedContent()
-            completionHandler(content)
+            await MainActor.run {
+                completionHandler(content)
+            }
         }
     }
 
@@ -150,7 +166,7 @@ final class ContentProvider: TVTopShelfContentProvider {
         if let first = candidates.first,
            let (decoded, rawData) = await fetchFromServer(baseURL: first, session: fastSession) {
             cacheSnapshot(data: rawData, baseURL: first)
-            if let content = buildSectionedContent(from: decoded, baseURL: first) {
+            if let content = await buildSectionedContent(from: decoded, baseURL: first) {
                 return content
             }
         }
@@ -181,7 +197,7 @@ final class ContentProvider: TVTopShelfContentProvider {
 
             if let (baseURL, decoded, rawData) = winner {
                 cacheSnapshot(data: rawData, baseURL: baseURL)
-                if let content = buildSectionedContent(from: decoded, baseURL: baseURL) {
+                if let content = await buildSectionedContent(from: decoded, baseURL: baseURL) {
                     return content
                 }
             }
@@ -190,7 +206,7 @@ final class ContentProvider: TVTopShelfContentProvider {
         // 3. Offline / brief server-restart fallback: serve last valid ~18 KB snapshot from extension UserDefaults
         if let (cachedData, cachedBase) = loadCachedSnapshot(),
            let decoded = try? JSONDecoder().decode(TopShelfHomeResponse.self, from: cachedData),
-           let content = buildSectionedContent(from: decoded, baseURL: cachedBase) {
+           let content = await buildSectionedContent(from: decoded, baseURL: cachedBase) {
             return content
         }
 
@@ -246,13 +262,46 @@ final class ContentProvider: TVTopShelfContentProvider {
         return (data, base)
     }
 
-    private func buildSectionedContent(from home: TopShelfHomeResponse, baseURL: String) -> TVTopShelfSectionedContent? {
-        var sections: [TVTopShelfItemCollection<TVTopShelfSectionedItem>] = []
+    private func buildSectionedContent(from home: TopShelfHomeResponse, baseURL: String) async -> TVTopShelfSectionedContent? {
+        let cwRow = home.rows.first(where: { $0.id == "continue_watching" && !$0.items.isEmpty })
+        let cwDTOs: [TopShelfItemDTO] = cwRow.map { Array($0.items.prefix(12)) } ?? []
 
-        // Section 1: Tiếp tục xem (16:9 widescreen HDTV cards with native Apple TV progress bars — exact Plex style!)
-        if let cwRow = home.rows.first(where: { $0.id == "continue_watching" }), !cwRow.items.isEmpty {
-            let cwItems = cwRow.items.prefix(12).compactMap { dto in
-                makeSectionedItem(dto: dto, baseURL: baseURL, isContinueWatching: true)
+        // Section 2: Dành cho bạn (or Đang hot nhất hiện nay) — 2:3 vertical posters
+        let preferredSecondIds = ["for_you", "hot_now", "recently_added", "cn_series_hot"]
+        let secondRow = preferredSecondIds.compactMap { id in
+            home.rows.first(where: { $0.id == id && !$0.items.isEmpty })
+        }.first ?? home.rows.first(where: { $0.id != "continue_watching" && !$0.items.isEmpty })
+
+        let recDTOs: [TopShelfItemDTO] = secondRow.map { row in
+            Array(row.items.sorted { a, b in
+                let aAvail = a.availability?.available == true ? 1 : 0
+                let bAvail = b.availability?.available == true ? 1 : 0
+                return aAvail > bAvail
+            }.prefix(12))
+        } ?? []
+
+        // Pre-fetch artwork inside the extension (which holds ATS + LAN permissions) into extension Caches
+        // so HeadBoard can read local file:// URLs directly without failing HTTP/ATS checks.
+        var imgTargets: [URL] = []
+        var seenURLs: Set<URL> = []
+        for dto in cwDTOs {
+            if let u = preferredArtworkURL(dto: dto, baseURL: baseURL, isContinueWatching: true).cacheSource,
+               seenURLs.insert(u).inserted {
+                imgTargets.append(u)
+            }
+        }
+        for dto in recDTOs {
+            if let u = preferredArtworkURL(dto: dto, baseURL: baseURL, isContinueWatching: false).cacheSource,
+               seenURLs.insert(u).inserted {
+                imgTargets.append(u)
+            }
+        }
+        let localArtMap = await cacheImagesLocally(urls: imgTargets)
+
+        var sections: [TVTopShelfItemCollection<TVTopShelfSectionedItem>] = []
+        if let cwRow, !cwDTOs.isEmpty {
+            let cwItems = cwDTOs.compactMap { dto in
+                makeSectionedItem(dto: dto, baseURL: baseURL, isContinueWatching: true, localArtMap: localArtMap)
             }
             if !cwItems.isEmpty {
                 let col = TVTopShelfItemCollection(items: cwItems)
@@ -261,20 +310,9 @@ final class ContentProvider: TVTopShelfContentProvider {
             }
         }
 
-        // Section 2: Dành cho bạn (or Đang hot nhất hiện nay) — 2:3 vertical posters
-        let preferredSecondIds = ["for_you", "hot_now", "recently_added", "cn_series_hot"]
-        let secondRow = preferredSecondIds.compactMap { id in
-            home.rows.first(where: { $0.id == id && !$0.items.isEmpty })
-        }.first ?? home.rows.first(where: { $0.id != "continue_watching" && !$0.items.isEmpty })
-
-        if let recRow = secondRow {
-            let sortedDTOs = recRow.items.sorted { a, b in
-                let aAvail = a.availability?.available == true ? 1 : 0
-                let bAvail = b.availability?.available == true ? 1 : 0
-                return aAvail > bAvail
-            }
-            let recItems = sortedDTOs.prefix(12).compactMap { dto in
-                makeSectionedItem(dto: dto, baseURL: baseURL, isContinueWatching: false)
+        if let recRow = secondRow, !recDTOs.isEmpty {
+            let recItems = recDTOs.compactMap { dto in
+                makeSectionedItem(dto: dto, baseURL: baseURL, isContinueWatching: false, localArtMap: localArtMap)
             }
             if !recItems.isEmpty {
                 let col = TVTopShelfItemCollection(items: recItems)
@@ -287,10 +325,32 @@ final class ContentProvider: TVTopShelfContentProvider {
         return TVTopShelfSectionedContent(sections: sections)
     }
 
-    private func makeSectionedItem(
+    private func preferredArtworkURL(
         dto: TopShelfItemDTO,
         baseURL: String,
         isContinueWatching: Bool
+    ) -> (url1x: URL?, url2x: URL?, cacheSource: URL?) {
+        let img1xPath: String?
+        let img2xPath: String?
+        if isContinueWatching {
+            let rawImg = nonEmpty(dto.backdrop) ?? nonEmpty(dto.episodeThumb) ?? nonEmpty(dto.poster)
+            img1xPath = rawImg.map { adjustImageWidth($0, width: 640) }
+            img2xPath = rawImg.map { adjustImageWidth($0, width: 1280) }
+        } else {
+            let rawImg = nonEmpty(dto.poster) ?? nonEmpty(dto.backdrop)
+            img1xPath = rawImg.map { adjustImageWidth($0, width: 400) }
+            img2xPath = rawImg.map { adjustImageWidth($0, width: 800) }
+        }
+        let u1 = img1xPath.flatMap { resolveURL($0, baseURL: baseURL) }
+        let u2 = img2xPath.flatMap { resolveURL($0, baseURL: baseURL) }
+        return (u1, u2, u1 ?? u2)
+    }
+
+    private func makeSectionedItem(
+        dto: TopShelfItemDTO,
+        baseURL: String,
+        isContinueWatching: Bool,
+        localArtMap: [URL: URL]
     ) -> TVTopShelfSectionedItem? {
         let rawTitle = (dto.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawTitle.isEmpty else { return nil }
@@ -308,24 +368,18 @@ final class ContentProvider: TVTopShelfContentProvider {
             item.title = rawTitle
         }
 
-        // Artwork resolution (16:9 backdrop/episode thumb for Continue Watching; 2:3 poster for Recommendations)
-        let img1xPath: String?
-        let img2xPath: String?
-        if isContinueWatching {
-            let rawImg = nonEmpty(dto.backdrop) ?? nonEmpty(dto.episodeThumb) ?? nonEmpty(dto.poster)
-            img1xPath = rawImg.map { adjustImageWidth($0, width: 640) }
-            img2xPath = rawImg.map { adjustImageWidth($0, width: 1280) }
+        // Artwork resolution (prefer local file:// cached in extension Caches; fall back to remote URL)
+        let art = preferredArtworkURL(dto: dto, baseURL: baseURL, isContinueWatching: isContinueWatching)
+        if let cacheKey = art.cacheSource, let localFileURL = localArtMap[cacheKey] {
+            item.setImageURL(localFileURL, for: .screenScale1x)
+            item.setImageURL(localFileURL, for: .screenScale2x)
         } else {
-            let rawImg = nonEmpty(dto.poster) ?? nonEmpty(dto.backdrop)
-            img1xPath = rawImg.map { adjustImageWidth($0, width: 400) }
-            img2xPath = rawImg.map { adjustImageWidth($0, width: 800) }
-        }
-
-        if let p1 = img1xPath, let u1 = resolveURL(p1, baseURL: baseURL) {
-            item.setImageURL(u1, for: .screenScale1x)
-        }
-        if let p2 = img2xPath, let u2 = resolveURL(p2, baseURL: baseURL) {
-            item.setImageURL(u2, for: .screenScale2x)
+            if let u1 = art.url1x {
+                item.setImageURL(u1, for: .screenScale1x)
+            }
+            if let u2 = art.url2x {
+                item.setImageURL(u2, for: .screenScale2x)
+            }
         }
 
         // Native Apple TV Top Shelf resume progress bar (0.0...1.0)
@@ -463,6 +517,127 @@ final class ContentProvider: TVTopShelfContentProvider {
             return URL(string: encoded)
         }
         return nil
+    }
+
+    // MARK: - Local Artwork Disk Cache (Caches/topshelf_art)
+
+    private func artCacheDirectory() -> URL? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = caches.appendingPathComponent("topshelf_art", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private func localCacheFileURL(for remoteURL: URL, in dir: URL) -> URL {
+        let keySource = remoteURL.path + "?" + (remoteURL.query ?? "")
+        let digest = SHA256.hash(data: Data(keySource.utf8))
+        let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent("\(hex).jpg")
+    }
+
+    private func isCachedArtworkValid(at fileURL: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let size = attrs[.size] as? NSNumber else {
+            return false
+        }
+        return size.intValue > 512
+    }
+
+    private func cacheImagesLocally(urls: [URL]) async -> [URL: URL] {
+        guard !urls.isEmpty, let dir = artCacheDirectory() else { return [:] }
+
+        var result: [URL: URL] = [:]
+        var missing: [(remote: URL, dest: URL)] = []
+        for remote in urls {
+            let dest = localCacheFileURL(for: remote, in: dir)
+            if isCachedArtworkValid(at: dest) {
+                result[remote] = dest
+            } else {
+                missing.append((remote, dest))
+            }
+        }
+
+        if !missing.isEmpty {
+            let deadline = Date().addingTimeInterval(2.8)
+            let downloaded = await withTaskGroup(of: (URL, URL)?.self) { group in
+                var index = 0
+                let initialBatch = min(6, missing.count)
+                while index < initialBatch {
+                    let pair = missing[index]
+                    index += 1
+                    group.addTask { [imgSession] in
+                        await Self.downloadArtwork(remote: pair.remote, dest: pair.dest, session: imgSession)
+                    }
+                }
+
+                var fetched: [URL: URL] = [:]
+                while let item = await group.next() {
+                    if let (remote, dest) = item {
+                        fetched[remote] = dest
+                    }
+                    if index < missing.count && Date() < deadline {
+                        let pair = missing[index]
+                        index += 1
+                        group.addTask { [imgSession] in
+                            await Self.downloadArtwork(remote: pair.remote, dest: pair.dest, session: imgSession)
+                        }
+                    }
+                }
+                return fetched
+            }
+            for (k, v) in downloaded {
+                result[k] = v
+            }
+            pruneArtCacheIfNeeded(in: dir)
+        }
+
+        return result
+    }
+
+    private static func downloadArtwork(remote: URL, dest: URL, session: URLSession) async -> (URL, URL)? {
+        do {
+            let (data, response) = try await session.data(from: remote)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  data.count > 512 else {
+                return nil
+            }
+            try data.write(to: dest, options: .atomic)
+            return (remote, dest)
+        } catch {
+            return nil
+        }
+    }
+
+    private func pruneArtCacheIfNeeded(in dir: URL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
+        var kept: [(url: URL, date: Date)] = []
+        for entry in entries {
+            let vals = try? entry.resourceValues(forKeys: [.contentModificationDateKey])
+            let mdate = vals?.contentModificationDate ?? Date.distantPast
+            if mdate < cutoff {
+                try? fm.removeItem(at: entry)
+            } else {
+                kept.append((entry, mdate))
+            }
+        }
+        if kept.count > 120 {
+            let sorted = kept.sorted { $0.date < $1.date }
+            for victim in sorted.prefix(kept.count - 120) {
+                try? fm.removeItem(at: victim.url)
+            }
+        }
     }
 
     private func nonEmpty(_ value: String?) -> String? {
