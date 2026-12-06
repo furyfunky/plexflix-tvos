@@ -2006,8 +2006,8 @@ enum PlaybackEngineChoice: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .appleNative: return "Apple Native (Chuẩn Infuse) — Tự động khớp tiếng OS, Dolby Atmos & HDR10/DoVi"
-        case .mpv: return "MPV — Đa định dạng (AV1/VP9, phụ đề ảnh PGS, 60fps nội suy)"
+        case .appleNative: return "Apple Native (Chuẩn Infuse) — Tự động khớp tiếng OS, Atmos, HDR/DoVi, phụ đề SRT/PGS/VobSub"
+        case .mpv: return "MPV — Đa định dạng (AV1/VP9, 60fps nội suy, shader upscale)"
         }
     }
 }
@@ -2019,11 +2019,13 @@ struct AppleHLSSessionResponse: Decodable {
     let sessionId: String?
     let playlistUrl: String?
     let startSec: Double?
+    let subTimeBase: String?
     let videoCodec: String?
     let audioCodec: String?
     let audioCopied: Bool?
     let audioChannels: Int?
     let embeddedSubs: [String: String]?
+    let embeddedBitmapSubs: [String: String]?
 
     enum CodingKeys: String, CodingKey {
         case ok, reason
@@ -2031,11 +2033,44 @@ struct AppleHLSSessionResponse: Decodable {
         case sessionId = "session_id"
         case playlistUrl = "playlist_url"
         case startSec = "start_sec"
+        case subTimeBase = "sub_time_base"
         case videoCodec = "video_codec"
         case audioCodec = "audio_codec"
         case audioCopied = "audio_copied"
         case audioChannels = "audio_channels"
         case embeddedSubs = "embedded_subs"
+        case embeddedBitmapSubs = "embedded_bitmap_subs"
+    }
+}
+
+struct BitmapSubtitleCueDTO: Decodable {
+    let i: Int
+    let s: Double
+    let e: Double
+    let x: Double
+    let y: Double
+    let w: Double
+    let h: Double
+    let b64: String
+}
+
+struct BitmapSubtitlePatchDTO: Decodable {
+    let i: Int
+    let e: Double
+}
+
+struct BitmapSubtitleResponse: Decodable {
+    let ok: Bool
+    let complete: Bool
+    let nextIndex: Int
+    let windowEnd: Double
+    let cues: [BitmapSubtitleCueDTO]
+    let patches: [BitmapSubtitlePatchDTO]
+
+    enum CodingKeys: String, CodingKey {
+        case ok, complete, cues, patches
+        case nextIndex = "next_index"
+        case windowEnd = "window_end"
     }
 }
 

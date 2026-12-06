@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 // MARK: - Lightweight WebVTT Cue Model & Parser (For Apple Native AVPlayer Subtitles)
 
@@ -7,6 +8,60 @@ struct VTTCue: Equatable {
     let startSec: Double
     let endSec: Double
     let text: String
+}
+
+// MARK: - Native PGS / VobSub Bitmap Subtitle Models (For Apple Native AVPlayer)
+
+struct BitmapSubCue {
+    let index: Int
+    let startSec: Double
+    var endSec: Double
+    let xPct: Double
+    let yPct: Double
+    let wPct: Double
+    let hPct: Double
+    let pngData: Data
+}
+
+struct ActiveBitmapSubtitle: Equatable {
+    let cueIndex: Int
+    let xPct: Double
+    let yPct: Double
+    let wPct: Double
+    let hPct: Double
+    let image: UIImage
+
+    static func == (lhs: ActiveBitmapSubtitle, rhs: ActiveBitmapSubtitle) -> Bool {
+        lhs.cueIndex == rhs.cueIndex
+            && lhs.xPct == rhs.xPct
+            && lhs.yPct == rhs.yPct
+            && lhs.wPct == rhs.wPct
+            && lhs.hPct == rhs.hPct
+    }
+}
+
+enum BitmapSubtitleTimeline {
+    static func activeCue(in cues: [BitmapSubCue], at timeSec: Double) -> BitmapSubCue? {
+        guard !cues.isEmpty, timeSec.isFinite else { return nil }
+        var lo = 0
+        var hi = cues.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if cues[mid].startSec <= timeSec {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        let scanStart = max(0, lo - 4)
+        for idx in stride(from: lo - 1, through: scanStart, by: -1) {
+            let c = cues[idx]
+            if c.startSec <= timeSec && timeSec <= c.endSec {
+                return c
+            }
+        }
+        return nil
+    }
 }
 
 enum WebVTTParser {
@@ -162,6 +217,72 @@ struct CinemaSubtitleOverlayView: View {
                 )
                 .padding(.horizontal, 120)
                 .padding(.bottom, bottomPadding)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - SwiftUI Native PGS / VobSub Bitmap Subtitle Renderer (Exact Video-Frame Projection + HDR Comfort)
+
+struct CinemaBitmapSubtitleOverlayView: View {
+    let bitmap: ActiveBitmapSubtitle
+    let videoAspectRatio: Double
+    let aspectMode: VideoAspectMode
+    let hudLiftPct: Double
+
+    private func computeCanvasRect(in containerSize: CGSize) -> CGRect {
+        let cw = max(1.0, containerSize.width)
+        let ch = max(1.0, containerSize.height)
+        // Blu-ray PGS & HD VobSub canvases are authored in full 16:9 frame space even on cropped 2.39:1 rips;
+        // only narrow to the video's native ratio for 4:3 / Academy content (< 1.50).
+        let safeVideoAspect = (videoAspectRatio.isFinite && videoAspectRatio > 0.3 && videoAspectRatio < 5.0)
+            ? videoAspectRatio
+            : (16.0 / 9.0)
+        let targetAspect = safeVideoAspect < 1.50 ? safeVideoAspect : (16.0 / 9.0)
+        let containerAspect = Double(cw / ch)
+
+        switch aspectMode {
+        case .stretch:
+            return CGRect(x: 0, y: 0, width: cw, height: ch)
+        case .zoom:
+            if targetAspect > containerAspect {
+                let w = ch * CGFloat(targetAspect)
+                return CGRect(x: (cw - w) * 0.5, y: 0, width: w, height: ch)
+            } else {
+                let h = cw / CGFloat(targetAspect)
+                return CGRect(x: 0, y: (ch - h) * 0.5, width: cw, height: h)
+            }
+        case .fit:
+            if targetAspect > containerAspect {
+                let h = cw / CGFloat(targetAspect)
+                return CGRect(x: 0, y: (ch - h) * 0.5, width: cw, height: h)
+            } else {
+                let w = ch * CGFloat(targetAspect)
+                return CGRect(x: (cw - w) * 0.5, y: 0, width: w, height: ch)
+            }
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let cRect = computeCanvasRect(in: geo.size)
+            let drawW = max(12.0, cRect.width * CGFloat(bitmap.wPct))
+            let drawH = max(12.0, cRect.height * CGFloat(bitmap.hPct))
+            let baseX = cRect.minX + cRect.width * CGFloat(bitmap.xPct)
+            let baseY = cRect.minY + cRect.height * CGFloat(bitmap.yPct)
+            // Lift bottom-region bitmap subtitles when HUD/scrub strip is open so controls never cover dialogue
+            let hudLiftPx: CGFloat = (bitmap.yPct >= 0.55 && hudLiftPct > 0.5)
+                ? CGFloat(hudLiftPct * 9.0)
+                : 0.0
+            let clampedY = max(24.0, min(geo.size.height - drawH - 20.0, baseY - hudLiftPx))
+
+            Image(uiImage: bitmap.image)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: drawW, height: drawH)
+                .opacity(0.93) // Calm HDR anti-glare comfort on OLED / HDR10 / DoVi displays
+                .position(x: baseX + drawW * 0.5, y: clampedY + drawH * 0.5)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)

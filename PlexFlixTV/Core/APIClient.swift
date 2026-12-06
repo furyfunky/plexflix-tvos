@@ -383,18 +383,24 @@ final class APIClient {
         partId: String,
         start: Double,
         audioOrdinal: Int,
-        clientKey: String
+        clientKey: String,
+        subStreamId: String = ""
     ) async throws -> AppleHLSSessionResponse {
         let sid = serverId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? serverId
         let rk = ratingKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ratingKey
         let pid = partId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? partId
         var comps = URLComponents()
         comps.path = "/api/apple-hls/\(sid)/\(rk)/\(pid)/session"
-        comps.queryItems = [
+        var qItems = [
             URLQueryItem(name: "start", value: String(format: "%.3f", max(0.0, start))),
             URLQueryItem(name: "audio_ordinal", value: String(max(0, audioOrdinal))),
-            URLQueryItem(name: "client_key", value: clientKey)
+            URLQueryItem(name: "client_key", value: clientKey),
+            URLQueryItem(name: "abs_subs", value: "1")
         ]
+        if !subStreamId.isEmpty {
+            qItems.append(URLQueryItem(name: "sub_stream_id", value: subStreamId))
+        }
+        comps.queryItems = qItems
         return try await request(comps.string ?? "/api/apple-hls/\(sid)/\(rk)/\(pid)/session", timeout: 25)
     }
 
@@ -404,7 +410,7 @@ final class APIClient {
         let _: SimpleOKResponse? = try? await request("/api/apple-hls/s/\(sid)", method: "DELETE", timeout: 6)
     }
 
-    func fetchSubtitleVTT(pathOrURL: String) async throws -> (text: String, isComplete: Bool) {
+    func fetchSubtitleVTT(pathOrURL: String) async throws -> (text: String, isComplete: Bool, isPartial: Bool, windowEndSec: Double) {
         guard let url = resolveURL(pathOrURL) else {
             throw PFAPIError.invalidURL
         }
@@ -418,9 +424,21 @@ final class APIClient {
         }
         let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         let hlsFlag = http.value(forHTTPHeaderField: "X-HLS-Complete")
-        // Non-HLS endpoints omit X-HLS-Complete and return full VTT once -> treat as complete
-        let isComplete = (hlsFlag == nil) || (hlsFlag == "1")
-        return (text, isComplete)
+        let partialFlag = http.value(forHTTPHeaderField: "X-Sub-Partial")
+        let winEnd = Double(http.value(forHTTPHeaderField: "X-Sub-Window-End") ?? "") ?? 0.0
+        let isPartial = (partialFlag == "1")
+        // Non-HLS endpoints omit X-HLS-Complete and return full VTT once -> treat as complete unless partial window
+        let isComplete = !isPartial && ((hlsFlag == nil) || (hlsFlag == "1"))
+        return (text, isComplete, isPartial, winEnd)
+    }
+
+    func fetchSubtitleBitmap(pathOrURL: String, since: Int = 0) async throws -> BitmapSubtitleResponse {
+        var resolvedPath = pathOrURL
+        if since > 0 {
+            let sep = pathOrURL.contains("?") ? "&" : "?"
+            resolvedPath = "\(pathOrURL)\(sep)since=\(since)"
+        }
+        return try await request(resolvedPath, timeout: 45)
     }
 
     @discardableResult

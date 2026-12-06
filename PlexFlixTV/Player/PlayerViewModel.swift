@@ -127,6 +127,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     @Published var activeEngine: PlaybackEngineChoice = .appleNative
     @Published var didFallbackToMPVForCurrentFile: Bool = false
     @Published var activeSubtitleText: String? = nil
+    @Published var activeBitmapSubtitle: ActiveBitmapSubtitle? = nil
     @Published var displayMode: PlaybackDisplayMode = .lock60Hz
     @Published var videoQualityProfile: VideoQualityProfile = .infuseSmooth
     @Published var useProxyFallback: Bool = false
@@ -262,6 +263,13 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         return 0.0
     }
 
+    var effectiveVideoAspectRatio: Double {
+        if detectedVideoWidth > 0 && detectedVideoHeight > 0 {
+            return Double(detectedVideoWidth) / Double(detectedVideoHeight)
+        }
+        return 16.0 / 9.0
+    }
+
     var subtitleStyleSummary: String {
         let posStr = "\(Int(subStyle.posPct.rounded()))%"
         let scaleStr = String(format: "%.2gx", subStyle.scale)
@@ -285,19 +293,28 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     private var didSideloadForCurrentFile: Bool = false
     private var trackPrefsMemory: EffectiveTrackPrefs = EffectiveTrackPrefs()
 
-    // Apple Native AVPlayer + Zero-Transcode fMP4 HLS & WebVTT Runtime State
+    // Apple Native AVPlayer + Zero-Transcode fMP4 HLS & WebVTT/Bitmap Runtime State
     private var appleHLSSessionId: String? = nil
     private var appleHLSStartOffsetSec: Double = 0.0
     private var appleHLSIsActive: Bool = false
     private var appleHLSBufferedEndSec: Double = 0.0
     private var appleHLSSeekableEndSec: Double = 0.0
     private var appleHLSEmbeddedSubs: [String: String] = [:]
+    private var appleHLSEmbeddedBitmapSubs: [String: String] = [:]
+    private var appleHLSSubTimeBaseAbsolute: Bool = true
     private var appleRawTimeSec: Double = 0.0
     private var appleNativeVideoCodecLabel: String = ""
     private var appleNativeAudioCodecLabel: String = ""
     private var appleNativeAudioChannels: Int = 0
     private var vttCues: [VTTCue] = []
     private var vttIsSessionRelative: Bool = false
+    private var vttPartialWindowEndSec: Double = 0.0
+    private var bitmapCues: [BitmapSubCue] = []
+    private var bitmapCueIndexMap: [Int: Int] = [:]
+    private var bitmapDecodedCache: (index: Int, image: UIImage)? = nil
+    private var bitmapPartialWindowEndSec: Double = 0.0
+    private var activeSubtitleOptionForPartialRefresh: ResolvedSubtitleOption? = nil
+    private var lastPartialRefreshTargetSec: Double = -999.0
     private var pendingEngineSwitchStartSec: Double? = nil
     private var pendingKeepManualAudioOrdinal: Bool = false
     private var streamGeneration: Int = 0
@@ -460,30 +477,55 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         return sc
     }
 
-    private func savedSubtitleRequiresMPV(for version: MediaVersionInfo?) -> Bool {
-        guard let streams = version?.subtitleStreams, !streams.isEmpty else { return false }
-        if let wanted = pendingSubtitleKey {
-            if wanted == "off" { return false }
+    /// Predict which embedded subtitle stream ID the user will want in Apple Native so the HLS ffmpeg
+    /// pass prioritizes it (guarantees instant zero-extra-download loading even on 40-track MKVs & PGS/VobSub).
+    private func preferredSubStreamIdForAppleHLS(for version: MediaVersionInfo?) -> String {
+        guard let streams = version?.subtitleStreams, !streams.isEmpty else { return "" }
+        let wantedKeys = [pendingSubtitleKey, didUserPickSubManually ? selectedSubtitleKey : nil].compactMap { $0 }
+        for wanted in wantedKeys {
+            if wanted == "off" { return "" }
             let wantedStreamId = wanted.contains(":") ? String(wanted.split(separator: ":").last ?? "") : ""
             if !wantedStreamId.isEmpty,
-               let matched = streams.first(where: { $0.id == wantedStreamId }) {
-                return matched.imageBased
+               let matched = streams.first(where: { $0.id == wantedStreamId && !$0.external }) {
+                return matched.id
             }
         }
         let prefs = trackPrefsMemory
-        guard prefs.subSet, !prefs.subDisabled else { return false }
-        var bestStream: SubtitleStreamInfo?
-        var bestScore = 0
-        for cand in streams {
-            let title = cand.displayTitle.isEmpty ? cand.title : cand.displayTitle
-            let lang = !cand.languageCode.isEmpty ? cand.languageCode : (cand.languageTag ?? cand.language)
-            let sc = Self.scoreSavedSubtitleMatch(title: title, langCode: lang, isForced: cand.forced, prefs: prefs)
-            if sc > bestScore {
-                bestScore = sc
-                bestStream = cand
+        if prefs.subSet {
+            if prefs.subDisabled { return "" }
+            var bestStream: SubtitleStreamInfo?
+            var bestScore = 0
+            for cand in streams where !cand.external {
+                let title = cand.displayTitle.isEmpty ? cand.title : cand.displayTitle
+                let lang = !cand.languageCode.isEmpty ? cand.languageCode : (cand.languageTag ?? cand.language)
+                let sc = Self.scoreSavedSubtitleMatch(title: title, langCode: lang, isForced: cand.forced, prefs: prefs)
+                if sc > bestScore {
+                    bestScore = sc
+                    bestStream = cand
+                }
+            }
+            if bestScore >= 40, let bestStream {
+                return bestStream.id
             }
         }
-        return bestScore >= 40 && bestStream?.imageBased == true
+        // Smart default: non-forced Vietnamese > forced Vietnamese > non-forced English > forced English
+        let embedded = streams.filter { !$0.external }
+        func isVi(_ s: SubtitleStreamInfo) -> Bool {
+            let l = !s.languageCode.isEmpty ? s.languageCode : (s.languageTag ?? "")
+            return Self.isVietnamese(langCode: l, lang: s.language, title: s.title, displayTitle: s.displayTitle)
+        }
+        func isEn(_ s: SubtitleStreamInfo) -> Bool {
+            let l = !s.languageCode.isEmpty ? s.languageCode : (s.languageTag ?? "")
+            return Self.isEnglish(langCode: l, lang: s.language, title: s.title, displayTitle: s.displayTitle)
+        }
+        func isForc(_ s: SubtitleStreamInfo) -> Bool {
+            s.forced || Self.hasForcedKeyword(s.title, s.displayTitle)
+        }
+        let pick = embedded.first(where: { isVi($0) && !isForc($0) })
+            ?? embedded.first(where: { isVi($0) && isForc($0) })
+            ?? embedded.first(where: { isEn($0) && !isForc($0) })
+            ?? embedded.first(where: { isEn($0) && isForc($0) })
+        return pick?.id ?? ""
     }
 
     private func computeEffectiveEngine() -> PlaybackEngineChoice {
@@ -491,8 +533,22 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         if isServerRemuxActive { return .mpv }
         if didFallbackToMPVForCurrentFile { return .mpv }
         if !isAppleNativeVideoCompatible(currentVersion) { return .mpv }
-        if savedSubtitleRequiresMPV(for: currentVersion) { return .mpv }
         return .appleNative
+    }
+
+    private func clearAppleSubtitleState() {
+        vttPollTask?.cancel()
+        vttPollTask = nil
+        vttCues = []
+        vttPartialWindowEndSec = 0.0
+        bitmapCues = []
+        bitmapCueIndexMap = [:]
+        bitmapDecodedCache = nil
+        bitmapPartialWindowEndSec = 0.0
+        activeSubtitleOptionForPartialRefresh = nil
+        lastPartialRefreshTargetSec = -999.0
+        activeSubtitleText = nil
+        activeBitmapSubtitle = nil
     }
 
     private func stopCurrentAppleHLSSession() {
@@ -508,6 +564,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         appleHLSBufferedEndSec = 0.0
         appleHLSSeekableEndSec = 0.0
         appleHLSEmbeddedSubs = [:]
+        appleHLSEmbeddedBitmapSubs = [:]
+        appleHLSSubTimeBaseAbsolute = true
     }
 
     // MARK: - AppleNativePlayerDelegate (Infuse-Grade OS Hardware A/V Sync)
@@ -838,10 +896,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         let gen = streamGeneration
 
         cancelSeekTasks()
-        vttPollTask?.cancel()
-        vttPollTask = nil
-        vttCues = []
-        activeSubtitleText = nil
+        clearAppleSubtitleState()
 
         let targetEngine = computeEffectiveEngine()
         if targetEngine != activeEngine {
@@ -901,11 +956,11 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 ? audioStreams[selectedAudioOrdinal].codec
                 : version.audioCodec).lowercased()
             let isNativeAudioCopy = ["aac", "ac3", "ac-3", "eac3", "ec-3", "alac"].contains(chosenAudioCodec)
-            let hasEmbeddedTextSubs = version.subtitleStreams.contains { !$0.external && !$0.imageBased }
+            let hasEmbeddedSubs = version.subtitleStreams.contains { !$0.external }
             let canPlayDirectProxyMP4 = isNativeContainer
                 && isNativeAudioCopy
                 && audioStreams.count <= 1
-                && !hasEmbeddedTextSubs
+                && !hasEmbeddedSubs
                 && !version.proxyUrl.isEmpty
 
             hideOverlaysForCleanStart()
@@ -918,6 +973,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 appleHLSIsActive = false
                 appleHLSStartOffsetSec = 0.0
                 appleHLSEmbeddedSubs = [:]
+                appleHLSEmbeddedBitmapSubs = [:]
+                appleHLSSubTimeBaseAbsolute = true
                 appleRawTimeSec = max(0.0, startSeconds)
                 appleNativeVideoCodecLabel = version.videoCodec
                 appleNativeAudioCodecLabel = chosenAudioCodec.isEmpty ? version.audioCodec : chosenAudioCodec
@@ -937,6 +994,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             appleHLSBufferedEndSec = 0.0
             appleHLSSeekableEndSec = 0.0
             appleHLSEmbeddedSubs = [:]
+            appleHLSEmbeddedBitmapSubs = [:]
+            appleHLSSubTimeBaseAbsolute = true
             appleRawTimeSec = 0.0
             activeStreamRouteLabel = "Apple Native"
             scheduleBufferingState(true)
@@ -947,6 +1006,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             let audioOrd = selectedAudioOrdinal
             let clientKey = hlsClientKey
             let requestedStart = max(0.0, startSeconds)
+            let preferredSubId = preferredSubStreamIdForAppleHLS(for: version)
 
             appleHLSStartTask = Task { [weak self] in
                 do {
@@ -956,7 +1016,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                         partId: partId,
                         start: requestedStart,
                         audioOrdinal: audioOrd,
-                        clientKey: clientKey
+                        clientKey: clientKey,
+                        subStreamId: preferredSubId
                     )
                     guard let self else {
                         if let createdSid = res.sessionId, !createdSid.isEmpty {
@@ -976,9 +1037,14 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                        let relPlaylist = res.playlistUrl,
                        let playlistURL = APIClient.shared.resolveURL(relPlaylist),
                        let activeController = self.appleController {
+                        let actualStart = res.startSec ?? requestedStart
                         self.appleHLSSessionId = res.sessionId
-                        self.appleHLSStartOffsetSec = res.startSec ?? requestedStart
+                        self.appleHLSStartOffsetSec = actualStart
+                        self.currentTimeSec = actualStart
+                        self.lastCommittedSeekSec = nil
+                        self.appleHLSSubTimeBaseAbsolute = (res.subTimeBase == "absolute")
                         self.appleHLSEmbeddedSubs = res.embeddedSubs ?? [:]
+                        self.appleHLSEmbeddedBitmapSubs = res.embeddedBitmapSubs ?? [:]
                         self.appleNativeVideoCodecLabel = res.videoCodec ?? version.videoCodec
                         self.appleNativeAudioCodecLabel = res.audioCodec ?? version.audioCodec
                         self.appleNativeAudioChannels = res.audioChannels ?? version.audioChannels
@@ -2020,7 +2086,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 if !codecUp.isEmpty { badgeParts.append(codecUp) }
                 if s.external { badgeParts.append("Rời") }
                 if isForced { badgeParts.append("Forced") }
-                if s.imageBased { badgeParts.append("MPV") }
 
                 subOptions.append(
                     ResolvedSubtitleOption(
@@ -2158,8 +2223,51 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
     private func updateActiveVTTSubtitle() {
         guard activeEngine == .appleNative else { return }
-        guard selectedSubtitleKey != "off", !vttCues.isEmpty else {
+        guard selectedSubtitleKey != "off" else {
             if activeSubtitleText != nil { activeSubtitleText = nil }
+            if activeBitmapSubtitle != nil { activeBitmapSubtitle = nil }
+            return
+        }
+
+        // 1. Bitmap PGS / VobSub subtitles (always in exact absolute source-movie time)
+        if !bitmapCues.isEmpty {
+            if activeSubtitleText != nil { activeSubtitleText = nil }
+            let lookupTime = currentTimeSec - subOffsetSec
+            if let cue = BitmapSubtitleTimeline.activeCue(in: bitmapCues, at: lookupTime) {
+                if activeBitmapSubtitle?.cueIndex != cue.index {
+                    let img: UIImage?
+                    if let cached = bitmapDecodedCache, cached.index == cue.index {
+                        img = cached.image
+                    } else if let decoded = UIImage(data: cue.pngData) {
+                        bitmapDecodedCache = (cue.index, decoded)
+                        img = decoded
+                    } else {
+                        img = nil
+                    }
+                    if let img {
+                        activeBitmapSubtitle = ActiveBitmapSubtitle(
+                            cueIndex: cue.index,
+                            xPct: cue.xPct,
+                            yPct: cue.yPct,
+                            wPct: cue.wPct,
+                            hPct: cue.hPct,
+                            image: img
+                        )
+                    }
+                }
+            } else if activeBitmapSubtitle != nil {
+                activeBitmapSubtitle = nil
+            }
+            maybeExtendPartialSubtitleWindow()
+            return
+        }
+
+        if activeBitmapSubtitle != nil { activeBitmapSubtitle = nil }
+
+        // 2. Text WebVTT subtitles (SRT / ASS / VTT — absolute source-movie time on v2 backend, session-relative fallback on legacy)
+        guard !vttCues.isEmpty else {
+            if activeSubtitleText != nil { activeSubtitleText = nil }
+            maybeExtendPartialSubtitleWindow()
             return
         }
         let refTime = vttIsSessionRelative ? appleRawTimeSec : currentTimeSec
@@ -2167,6 +2275,26 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         let nextText = WebVTTParser.activeText(in: vttCues, at: lookupTime)
         if activeSubtitleText != nextText {
             activeSubtitleText = nextText
+        }
+        maybeExtendPartialSubtitleWindow()
+    }
+
+    private func maybeExtendPartialSubtitleWindow() {
+        guard activeEngine == .appleNative,
+              let opt = activeSubtitleOptionForPartialRefresh,
+              opt.id == selectedSubtitleKey,
+              vttPollTask == nil else { return }
+        let cur = currentTimeSec
+        if vttPartialWindowEndSec > 10.0 && cur >= (vttPartialWindowEndSec - 28.0) {
+            if abs(cur - lastPartialRefreshTargetSec) > 15.0 {
+                lastPartialRefreshTargetSec = cur
+                loadAppleNativeSubtitle(for: opt, preserveExistingCues: true)
+            }
+        } else if bitmapPartialWindowEndSec > 10.0 && cur >= (bitmapPartialWindowEndSec - 28.0) {
+            if abs(cur - lastPartialRefreshTargetSec) > 15.0 {
+                lastPartialRefreshTargetSec = cur
+                loadAppleNativeSubtitle(for: opt, preserveExistingCues: true)
+            }
         }
     }
 
@@ -2203,31 +2331,22 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
         guard !resolvedSubtitleTracks.isEmpty else {
             selectedSubtitleKey = "off"
-            activeSubtitleText = nil
+            clearAppleSubtitleState()
             return
         }
 
-        // 1. Restore preserved selection across seeks / audio switches / engine switches
+        // 1. Restore preserved selection across seeks / audio switches / engine switches (both text AND PGS/VobSub!)
         if let wanted = pendingSubtitleKey {
             pendingSubtitleKey = nil
             if wanted == "off" {
                 selectedSubtitleKey = "off"
-                vttCues = []
-                activeSubtitleText = nil
+                clearAppleSubtitleState()
                 rebuildResolvedTrackLists()
                 return
             }
             let wantedStreamId = wanted.contains(":") ? String(wanted.split(separator: ":").last ?? "") : ""
             if let matched = resolvedSubtitleTracks.first(where: { $0.id == wanted })
                 ?? resolvedSubtitleTracks.first(where: { !wantedStreamId.isEmpty && $0.plexStream?.id == wantedStreamId }) {
-                if matched.plexStream?.imageBased == true {
-                    if !didFallbackToMPVForCurrentFile {
-                        didFallbackToMPVForCurrentFile = true
-                        pendingSubtitleKey = matched.id
-                        startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
-                    }
-                    return
-                }
                 selectedSubtitleKey = matched.id
                 rebuildResolvedTrackLists()
                 loadAppleNativeSubtitle(for: matched)
@@ -2235,44 +2354,25 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             }
         }
 
-        // 2. Honor saved per-movie / per-series subtitle preference (including PGS/VobSub bitmap subs -> switch to MPV)
+        // 2. Honor saved per-movie / per-series subtitle preference (native SRT/ASS + native PGS/VobSub!)
         let prefs = trackPrefsMemory
         if prefs.subSet {
             if prefs.subDisabled {
                 selectedSubtitleKey = "off"
-                vttCues = []
-                activeSubtitleText = nil
+                clearAppleSubtitleState()
                 rebuildResolvedTrackLists()
                 return
             }
-            if let bestAll = bestSavedSubtitleOption(in: resolvedSubtitleTracks, prefs: prefs),
-               bestAll.plexStream?.imageBased == true,
-               !didFallbackToMPVForCurrentFile {
-                didFallbackToMPVForCurrentFile = true
-                pendingSubtitleKey = bestAll.id
-                startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
+            if let bestSaved = bestSavedSubtitleOption(in: resolvedSubtitleTracks, prefs: prefs) {
+                selectedSubtitleKey = bestSaved.id
+                rebuildResolvedTrackLists()
+                loadAppleNativeSubtitle(for: bestSaved)
                 return
             }
         }
 
-        let textTracks = resolvedSubtitleTracks.filter { $0.plexStream?.imageBased != true }
-        guard !textTracks.isEmpty else {
-            selectedSubtitleKey = "off"
-            activeSubtitleText = nil
-            rebuildResolvedTrackLists()
-            return
-        }
-
-        if prefs.subSet, !prefs.subDisabled,
-           let bestSaved = bestSavedSubtitleOption(in: textTracks, prefs: prefs) {
-            selectedSubtitleKey = bestSaved.id
-            rebuildResolvedTrackLists()
-            loadAppleNativeSubtitle(for: bestSaved)
-            return
-        }
-
-        // 3. Smart priority: non-forced Vietnamese > forced Vietnamese > non-forced English > forced English
-        let best = smartDefaultSubtitle(in: textTracks)
+        // 3. Smart priority across all tracks (text + PGS/VobSub): non-forced Vi > forced Vi > non-forced En > forced En
+        let best = smartDefaultSubtitle(in: resolvedSubtitleTracks)
 
         if let best {
             selectedSubtitleKey = best.id
@@ -2280,30 +2380,48 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             loadAppleNativeSubtitle(for: best)
         } else {
             selectedSubtitleKey = "off"
-            activeSubtitleText = nil
+            clearAppleSubtitleState()
             rebuildResolvedTrackLists()
         }
     }
 
-    private func loadAppleNativeSubtitle(for option: ResolvedSubtitleOption) {
+    private func loadAppleNativeSubtitle(for option: ResolvedSubtitleOption, preserveExistingCues: Bool = false) {
         vttPollTask?.cancel()
         vttPollTask = nil
-        vttCues = []
-        activeSubtitleText = nil
+        if !preserveExistingCues {
+            vttCues = []
+            vttPartialWindowEndSec = 0.0
+            bitmapCues = []
+            bitmapCueIndexMap = [:]
+            bitmapDecodedCache = nil
+            bitmapPartialWindowEndSec = 0.0
+            activeSubtitleText = nil
+            activeBitmapSubtitle = nil
+            lastPartialRefreshTargetSec = -999.0
+        }
+        activeSubtitleOptionForPartialRefresh = option
 
-        guard let stream = option.plexStream, !stream.imageBased else { return }
+        guard let stream = option.plexStream else { return }
+
+        if stream.imageBased {
+            loadAppleNativeBitmapSubtitle(for: option, stream: stream, preserveExistingCues: preserveExistingCues)
+            return
+        }
 
         let targetPath: String
+        let isHLSSidecar: Bool
         let isSessionRel: Bool
         if appleHLSIsActive, let hlsSub = appleHLSEmbeddedSubs[stream.id], !hlsSub.isEmpty {
             targetPath = hlsSub
-            isSessionRel = true
+            isHLSSidecar = true
+            isSessionRel = !appleHLSSubTimeBaseAbsolute
         } else if !stream.vttUrl.isEmpty {
             if !stream.external && currentTimeSec > 5.0 {
                 targetPath = "\(stream.vttUrl)?start=\(Int(currentTimeSec))"
             } else {
                 targetPath = stream.vttUrl
             }
+            isHLSSidecar = false
             isSessionRel = false
         } else {
             return
@@ -2326,7 +2444,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 }
 
                 do {
-                    let (vttText, isComplete) = try await APIClient.shared.fetchSubtitleVTT(pathOrURL: targetPath)
+                    let (vttText, isComplete, isPartial, windowEndSec) = try await APIClient.shared.fetchSubtitleVTT(pathOrURL: targetPath)
                     guard !Task.isCancelled,
                           !self.isStoppedOrExited,
                           self.activeEngine == .appleNative,
@@ -2338,22 +2456,183 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                     let byteCount = vttText.utf8.count
                     if byteCount != lastByteCount {
                         lastByteCount = byteCount
-                        self.vttCues = WebVTTParser.parse(vttText)
+                        let parsed = WebVTTParser.parse(vttText)
+                        if preserveExistingCues && !self.vttCues.isEmpty && !parsed.isEmpty {
+                            // Merge newly fetched window cues cleanly without losing earlier cues
+                            var seen = Set(self.vttCues.map { "\(Int(($0.startSec * 1000).rounded())):\($0.text)" })
+                            var merged = self.vttCues
+                            for c in parsed {
+                                let k = "\(Int((c.startSec * 1000).rounded())):\(c.text)"
+                                if seen.insert(k).inserted {
+                                    merged.append(c)
+                                }
+                            }
+                            merged.sort { a, b in
+                                if a.startSec != b.startSec { return a.startSec < b.startSec }
+                                return a.endSec < b.endSec
+                            }
+                            self.vttCues = merged
+                        } else {
+                            self.vttCues = parsed
+                        }
+                        self.vttPartialWindowEndSec = isPartial ? windowEndSec : 0.0
                         self.updateActiveVTTSubtitle()
                     }
-                    if isComplete || !isSessionRel {
+                    if isComplete || !isHLSSidecar {
+                        self.vttPollTask = nil
                         return
                     }
                 } catch {
-                    if !isSessionRel {
+                    if !isHLSSidecar {
+                        self.vttPollTask = nil
                         return
                     }
                 }
 
-                // Refresh quickly during first ~10s so opening lines appear immediately, then relax to 6s
-                let sleepNs: UInt64 = pollIdx < 4 ? 2_500_000_000 : 6_000_000_000
+                // Refresh quickly during first ~10s so opening lines appear immediately, then relax to 5s
+                let sleepNs: UInt64 = pollIdx < 4 ? 2_000_000_000 : 5_000_000_000
                 try? await Task.sleep(nanoseconds: sleepNs)
             }
+            self?.vttPollTask = nil
+        }
+    }
+
+    private func loadAppleNativeBitmapSubtitle(
+        for option: ResolvedSubtitleOption,
+        stream: SubtitleStreamInfo,
+        preserveExistingCues: Bool
+    ) {
+        let isHLSSidecar: Bool
+        let targetPath: String
+        if appleHLSIsActive, let hlsBitmapUrl = appleHLSEmbeddedBitmapSubs[stream.id], !hlsBitmapUrl.isEmpty {
+            targetPath = hlsBitmapUrl
+            isHLSSidecar = true
+        } else {
+            let encSid = playbackInfo.serverId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? playbackInfo.serverId
+            let encRk = playbackInfo.ratingKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? playbackInfo.ratingKey
+            let encStream = stream.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? stream.id
+            let startInt = max(0, Int(currentTimeSec))
+            targetPath = "/api/subtitle-bitmap/\(encSid)/\(encRk)/\(encStream).json?start=\(startInt)"
+            isHLSSidecar = false
+        }
+
+        let expectedSubKey = option.id
+        let expectedGen = streamGeneration
+
+        vttPollTask = Task { [weak self] in
+            var nextIndex = isHLSSidecar ? (preserveExistingCues ? (self?.bitmapCues.count ?? 0) : 0) : 0
+            for pollIdx in 0..<720 {
+                guard let self,
+                      !Task.isCancelled,
+                      !self.isStoppedOrExited,
+                      self.activeEngine == .appleNative,
+                      self.streamGeneration == expectedGen,
+                      self.selectedSubtitleKey == expectedSubKey else {
+                    return
+                }
+
+                do {
+                    let res = try await APIClient.shared.fetchSubtitleBitmap(
+                        pathOrURL: targetPath,
+                        since: isHLSSidecar ? nextIndex : 0
+                    )
+                    guard !Task.isCancelled,
+                          !self.isStoppedOrExited,
+                          self.activeEngine == .appleNative,
+                          self.streamGeneration == expectedGen,
+                          self.selectedSubtitleKey == expectedSubKey else {
+                        return
+                    }
+
+                    var didMutate = false
+
+                    // Apply exact clear-time patches for previously delivered open PGS cues
+                    for patch in res.patches {
+                        if let pos = self.bitmapCueIndexMap[patch.i], pos < self.bitmapCues.count {
+                            if abs(self.bitmapCues[pos].endSec - patch.e) > 0.005 {
+                                self.bitmapCues[pos].endSec = patch.e
+                                didMutate = true
+                            }
+                        }
+                    }
+
+                    // Append newly decoded bitmap cues (keeping lightweight compressed PNG Data in RAM)
+                    if !res.cues.isEmpty {
+                        var existingStartKeys = isHLSSidecar
+                            ? Set<Int>()
+                            : Set(self.bitmapCues.map { Int(($0.startSec * 1000.0).rounded()) })
+                        for dto in res.cues {
+                            guard let rawPng = Data(base64Encoded: dto.b64), !rawPng.isEmpty else { continue }
+                            if isHLSSidecar {
+                                if let pos = self.bitmapCueIndexMap[dto.i], pos < self.bitmapCues.count {
+                                    self.bitmapCues[pos].endSec = dto.e
+                                } else {
+                                    let pos = self.bitmapCues.count
+                                    self.bitmapCues.append(
+                                        BitmapSubCue(
+                                            index: dto.i,
+                                            startSec: dto.s,
+                                            endSec: dto.e,
+                                            xPct: dto.x,
+                                            yPct: dto.y,
+                                            wPct: dto.w,
+                                            hPct: dto.h,
+                                            pngData: rawPng
+                                        )
+                                    )
+                                    self.bitmapCueIndexMap[dto.i] = pos
+                                }
+                                didMutate = true
+                            } else {
+                                let msKey = Int((dto.s * 1000.0).rounded())
+                                if existingStartKeys.insert(msKey).inserted {
+                                    let syntheticIdx = self.bitmapCues.count
+                                    self.bitmapCues.append(
+                                        BitmapSubCue(
+                                            index: syntheticIdx,
+                                            startSec: dto.s,
+                                            endSec: dto.e,
+                                            xPct: dto.x,
+                                            yPct: dto.y,
+                                            wPct: dto.w,
+                                            hPct: dto.h,
+                                            pngData: rawPng
+                                        )
+                                    )
+                                    didMutate = true
+                                }
+                            }
+                        }
+                        if !isHLSSidecar && didMutate {
+                            self.bitmapCues.sort { $0.startSec < $1.startSec }
+                        }
+                    }
+
+                    if isHLSSidecar {
+                        nextIndex = max(nextIndex, res.nextIndex)
+                        self.bitmapPartialWindowEndSec = 0.0
+                    } else {
+                        self.bitmapPartialWindowEndSec = res.windowEnd
+                    }
+
+                    if didMutate {
+                        self.updateActiveVTTSubtitle()
+                    }
+                    if res.complete || !isHLSSidecar {
+                        self.vttPollTask = nil
+                        return
+                    }
+                } catch {
+                    if !isHLSSidecar {
+                        self.vttPollTask = nil
+                        return
+                    }
+                }
+
+                let sleepNs: UInt64 = pollIdx < 5 ? 1_500_000_000 : 4_500_000_000
+                try? await Task.sleep(nanoseconds: sleepNs)
+            }
+            self?.vttPollTask = nil
         }
     }
 
@@ -2613,10 +2892,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         pendingSubtitleKey = nil
         selectedSubtitleKey = "off"
         if activeEngine == .appleNative {
-            vttPollTask?.cancel()
-            vttPollTask = nil
-            vttCues = []
-            activeSubtitleText = nil
+            clearAppleSubtitleState()
             rebuildResolvedTrackLists()
         } else {
             controller?.setSubtitleTrack(id: nil)
@@ -2663,17 +2939,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         ])
 
         if activeEngine == .appleNative {
-            if stream?.imageBased == true {
-                // Bitmap PGS/VobSub subtitles require libmpv's native renderer -> switch cleanly while preserving position
-                didFallbackToMPVForCurrentFile = true
-                pendingSubtitleKey = option.id
-                let codecTag = (stream?.codec ?? "PGS").uppercased()
-                showPlayerToast("Phụ đề ảnh (\(codecTag)) — đang chuyển sang MPV…")
-                startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
-            } else {
-                rebuildResolvedTrackLists()
-                loadAppleNativeSubtitle(for: option)
-            }
+            rebuildResolvedTrackLists()
+            loadAppleNativeSubtitle(for: option)
         } else {
             controller?.setSubtitleTrack(id: option.mpvTrackId)
         }

@@ -374,13 +374,23 @@ struct PlayerScreenView: View {
             .allowsHitTesting(isCanvasCaptureActive)
             .zIndex(1)
 
-            // Layer 0.5: Cinema WebVTT Subtitle Renderer for Apple Native AVPlayer
+            // Layer 0.5: Cinema WebVTT & Native PGS/VobSub Bitmap Subtitle Renderer for Apple Native AVPlayer
             if vm.activeEngine == .appleNative {
+                if let activeBitmap = vm.activeBitmapSubtitle {
+                    CinemaBitmapSubtitleOverlayView(
+                        bitmap: activeBitmap,
+                        videoAspectRatio: vm.effectiveVideoAspectRatio,
+                        aspectMode: vm.aspectMode,
+                        hudLiftPct: vm.currentSubtitleHudLiftPct
+                    )
+                    .ignoresSafeArea()
+                    .zIndex(4)
+                }
                 let displaySubText: String? = {
                     if let active = vm.activeSubtitleText, !active.isEmpty {
                         return active
                     }
-                    if vm.showSubtitleStyleOverlay {
+                    if vm.showSubtitleStyleOverlay && vm.activeBitmapSubtitle == nil {
                         return "Phụ đề xem trước · PlexFlix Cinema"
                     }
                     return nil
