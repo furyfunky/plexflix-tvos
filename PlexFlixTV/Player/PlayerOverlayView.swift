@@ -1833,17 +1833,22 @@ private struct OptionsPickerOverlay: View {
                                     .strokeBorder(PFTheme.green.opacity(0.32), lineWidth: 1)
                             )
                         } else {
-                            HStack(spacing: 12) {
-                                Button("-100ms") { vm.adjustAudioOffset(deltaSec: -0.100) }
-                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
-                                Button("-25ms") { vm.adjustAudioOffset(deltaSec: -0.025) }
-                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
-                                Button("0ms") { vm.setAudioOffset(0.0) }
-                                    .buttonStyle(CinemaChipButtonStyle(isSelected: abs(vm.audioOffsetSec) < 0.001))
-                                Button("+25ms") { vm.adjustAudioOffset(deltaSec: 0.025) }
-                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
-                                Button("+100ms") { vm.adjustAudioOffset(deltaSec: 0.100) }
-                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 12) {
+                                    Button("-100ms") { vm.adjustAudioOffset(deltaSec: -0.100) }
+                                        .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                                    Button("-25ms") { vm.adjustAudioOffset(deltaSec: -0.025) }
+                                        .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                                    Button("0ms") { vm.setAudioOffset(0.0) }
+                                        .buttonStyle(CinemaChipButtonStyle(isSelected: abs(vm.audioOffsetSec) < 0.001))
+                                    Button("+25ms") { vm.adjustAudioOffset(deltaSec: 0.025) }
+                                        .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                                    Button("+100ms") { vm.adjustAudioOffset(deltaSec: 0.100) }
+                                        .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                                }
+                                Text("Tự động lưu làm mặc định cho tất cả phim khi phát bằng MPV")
+                                    .font(.system(size: 18, weight: .medium))
+                                    .foregroundColor(PFTheme.textMuted)
                             }
                         }
                     }

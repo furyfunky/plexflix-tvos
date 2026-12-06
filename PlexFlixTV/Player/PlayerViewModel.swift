@@ -1068,6 +1068,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         controller.applyVideoQualityProfile(videoQualityProfile, is4K: is4KContent)
         controller.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
         controller.applySubtitleStyle(subStyle, hudLiftPct: currentSubtitleHudLiftPct)
+        controller.setAudioDelay(audioOffsetSec)
         controller.setSpeed(currentSpeed)
         controller.setAspectMode(aspectMode)
 
@@ -2737,18 +2738,23 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         return ms > 0 ? "+\(ms) ms (Trễ tiếng)" : "\(ms) ms (Sớm tiếng)"
     }
 
+    private static func sanitizeAudioOffset(_ raw: Double) -> Double {
+        guard raw.isFinite else { return 0.0 }
+        let clamped = max(-2.0, min(2.0, raw))
+        let snapped = (clamped * 40.0).rounded() / 40.0
+        return abs(snapped) < 0.001 ? 0.0 : snapped
+    }
+
     func adjustAudioOffset(deltaSec: Double) {
         setAudioOffset(audioOffsetSec + deltaSec)
     }
 
     func setAudioOffset(_ newSec: Double) {
         guard activeEngine == .mpv else { return }
-        // Snap cleanly to 25ms steps within [-2.0s, +2.0s]
-        let clamped = max(-2.0, min(2.0, newSec))
-        let snapped = (clamped * 40.0).rounded() / 40.0
-        audioOffsetSec = abs(snapped) < 0.001 ? 0.0 : snapped
+        audioOffsetSec = Self.sanitizeAudioOffset(newSec)
+        UserDefaults.standard.set(audioOffsetSec, forKey: PFPrefsKey.mpvAudioOffsetSec)
         controller?.setAudioDelay(audioOffsetSec)
-        showPlayerToast("Đồng bộ tiếng: \(formattedAudioOffsetLabel)")
+        showPlayerToast("Đồng bộ tiếng (mặc định MPV): \(formattedAudioOffsetLabel)")
     }
 
     func setPlaybackEngine(_ choice: PlaybackEngineChoice) {
@@ -3202,6 +3208,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         if (3...180).contains(savedBack) { seekBackSec = savedBack }
         let savedFwd = ud.integer(forKey: Self.udSeekFwdKey)
         if (3...180).contains(savedFwd) { seekFwdSec = savedFwd }
+        if ud.object(forKey: PFPrefsKey.mpvAudioOffsetSec) != nil {
+            audioOffsetSec = Self.sanitizeAudioOffset(ud.double(forKey: PFPrefsKey.mpvAudioOffsetSec))
+        }
     }
 
     private func saveSubStyleToLocalAndServer() {
