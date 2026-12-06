@@ -58,6 +58,8 @@ struct MPVPlaybackStats: Equatable {
     var is4KFastPath: Bool = false
     var audioDriver: String = ""
     var matchFrameRateEnabled: Bool = false
+    var avSyncMs: Double = 0
+    var outputLatencyMs: Double = 0
 }
 
 // MARK: - MPV Player Delegate
@@ -157,11 +159,12 @@ private final class MPVCoreEngine: @unchecked Sendable {
             self.setOption(handle, "video-rotate", "no")
             self.setOption(handle, "target-colorspace-hint", "yes")
 
-            // Native tvOS AVFoundation audio output (MPVKit 1.1.0+ patch) for rock-solid CoreAudio clock sync
-            self.setOption(handle, "ao", "avfoundation")
+            // CoreAudio RemoteIO (`audiounit`) natively reads AVAudioSession.outputLatency + CoreAudio presentation timestamps
+            // for exact lip-sync across HDMI TVs, eARC soundbars, AVRs & HomePods (with automatic fallback to `avfoundation`).
+            self.setOption(handle, "ao", "audiounit,avfoundation")
 
-            // Zero-stall MoltenVK triple-buffered swapchain + calibrated HDMI pacing
-            self.setOption(handle, "swapchain-depth", "3")
+            // Double-buffered MoltenVK swapchain minimizes unmeasured FIFO video queue latency while staying zero-stall on A15
+            self.setOption(handle, "swapchain-depth", "2")
             self.setOption(handle, "vulkan-queue-count", "1")
             self.setOption(handle, "vulkan-async-compute", "yes")
             self.setOption(handle, "vulkan-async-transfer", "yes")
@@ -530,6 +533,19 @@ private final class MPVCoreEngine: @unchecked Sendable {
         }
     }
 
+    func setAudioDelay(_ userOffsetSec: Double, outputLatencySec: Double) {
+        let clampedUser = max(-2.0, min(2.0, userOffsetSec))
+        let safeLatency = (outputLatencySec.isFinite && outputLatencySec > 0 && outputLatencySec < 1.5) ? outputLatencySec : 0.0
+        mpvQueue.async { [weak self] in
+            guard let self, !self.isShuttingDown, let handle = self.mpv else { return }
+            // `audiounit` already accounts for AVAudioSession.outputLatency internally in C;
+            // only compensate outputLatency manually if fallback `avfoundation` is active (avoiding double compensation).
+            let currentAO = (self.getPropertyString(handle, "current-ao") ?? "").lowercased()
+            let effective = currentAO == "avfoundation" ? (clampedUser - safeLatency) : clampedUser
+            self.setPropertyDouble(handle, "audio-delay", effective)
+        }
+    }
+
     func setSpeed(_ speed: Double) {
         let clamped = max(0.25, min(4.0, speed))
         mpvQueue.async { [weak self] in
@@ -659,7 +675,7 @@ private final class MPVCoreEngine: @unchecked Sendable {
         }
     }
 
-    func queryStats(outputAudioChannels: Int, matchFrameRateEnabled: Bool) -> MPVPlaybackStats {
+    func queryStats(outputAudioChannels: Int, matchFrameRateEnabled: Bool, outputLatencyMs: Double) -> MPVPlaybackStats {
         let read: () -> MPVPlaybackStats = {
             guard !self.isShuttingDown, let handle = self.mpv else {
                 return MPVPlaybackStats()
@@ -691,8 +707,10 @@ private final class MPVCoreEngine: @unchecked Sendable {
             stats.scalerName = self.getPropertyString(handle, "scale") ?? ""
             stats.debandEnabled = self.getPropertyFlag(handle, "deband") ?? false
             stats.is4KFastPath = (stats.width >= 2560 || stats.height >= 1600) && stats.scalerName == "bilinear" && !stats.debandEnabled
-            stats.audioDriver = self.getPropertyString(handle, "current-ao") ?? "avfoundation"
+            stats.audioDriver = self.getPropertyString(handle, "current-ao") ?? "audiounit"
             stats.matchFrameRateEnabled = matchFrameRateEnabled
+            stats.avSyncMs = (self.getPropertyDouble(handle, "avsync") ?? 0.0) * 1000.0
+            stats.outputLatencyMs = outputLatencyMs
             return stats
         }
 
@@ -862,6 +880,8 @@ final class MPVMetalViewController: UIViewController {
     private var calibrationIntervals: [CFTimeInterval] = []
     private var lastCalibrationTimestamp: CFTimeInterval = 0
     private var postSwitchRecalibrationTask: Task<Void, Never>?
+    private var userAudioOffsetSec: Double = 0.0
+    private var audioRouteObserver: NSObjectProtocol?
 
     // MARK: - Lifecycle
 
@@ -929,6 +949,19 @@ final class MPVMetalViewController: UIViewController {
         } catch {
             // Non-fatal in simulator or restricted environments
         }
+        if audioRouteObserver == nil {
+            audioRouteObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let lat = AVAudioSession.sharedInstance().outputLatency
+                    self.engine.setAudioDelay(self.userAudioOffsetSec, outputLatencySec: lat)
+                }
+            }
+        }
     }
 
     private func configureMetalLayer() {
@@ -936,7 +969,7 @@ final class MPVMetalViewController: UIViewController {
             ? view.bounds
             : UIScreen.main.bounds
         metalLayer.contentsScale = UIScreen.main.nativeScale
-        metalLayer.maximumDrawableCount = 3
+        metalLayer.maximumDrawableCount = 2
         metalLayer.framebufferOnly = true
         metalLayer.backgroundColor = UIColor.black.cgColor
         if metalLayer.superlayer == nil {
@@ -1054,6 +1087,12 @@ final class MPVMetalViewController: UIViewController {
         engine.setSubtitleDelay(seconds)
     }
 
+    func setAudioDelay(_ userOffsetSec: Double) {
+        self.userAudioOffsetSec = userOffsetSec
+        let lat = AVAudioSession.sharedInstance().outputLatency
+        engine.setAudioDelay(userOffsetSec, outputLatencySec: lat)
+    }
+
     func setSpeed(_ speed: Double) {
         engine.setSpeed(speed)
     }
@@ -1067,9 +1106,11 @@ final class MPVMetalViewController: UIViewController {
     }
 
     func queryStats() -> MPVPlaybackStats {
-        let outCh = AVAudioSession.sharedInstance().outputNumberOfChannels
+        let session = AVAudioSession.sharedInstance()
+        let outCh = session.outputNumberOfChannels
+        let outLatMs = session.outputLatency * 1000.0
         let matchOn = view.window?.avDisplayManager.isDisplayCriteriaMatchingEnabled ?? false
-        return engine.queryStats(outputAudioChannels: outCh, matchFrameRateEnabled: matchOn)
+        return engine.queryStats(outputAudioChannels: outCh, matchFrameRateEnabled: matchOn, outputLatencyMs: outLatMs)
     }
 
     // MARK: - tvOS 17+ AVDisplayManager (Match Frame Rate & Dynamic Range)
@@ -1160,6 +1201,10 @@ final class MPVMetalViewController: UIViewController {
     // MARK: - Clean Shutdown
 
     func shutdown() {
+        if let obs = audioRouteObserver {
+            NotificationCenter.default.removeObserver(obs)
+            audioRouteObserver = nil
+        }
         postSwitchRecalibrationTask?.cancel()
         postSwitchRecalibrationTask = nil
         stopDisplayHzCalibration()

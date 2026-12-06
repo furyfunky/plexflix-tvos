@@ -747,7 +747,7 @@ struct PlayerScreenView: View {
             modeHeader = "● 60FPS SMOOTH MOTION (VAAPI 60Hz)"
             modeColor = PFTheme.gold
         } else {
-            modeHeader = "● DIRECT PLAY (\(vm.activeStreamRouteLabel) · \(vm.displayMode.shortLabel))"
+            modeHeader = "● \(vm.activeStreamRouteLabel.uppercased()) · \(vm.displayMode.shortLabel)"
             modeColor = PFTheme.green
         }
 
@@ -762,7 +762,8 @@ struct PlayerScreenView: View {
         let fastTag = vm.stats.is4KFastPath ? "⚡ 4K Fast Path (Chuẩn Infuse)" : "\(vm.videoQualityProfile.shortLabel) (\(scalerStr)\(vm.stats.debandEnabled ? " + Deband" : ""))"
         let qualityLine = "Pipeline: \(fastTag)"
         let outChLabel = vm.stats.outputAudioChannels >= 8 ? "7.1 LPCM" : (vm.stats.outputAudioChannels >= 6 ? "5.1 LPCM" : "LPCM \(max(2, vm.stats.outputAudioChannels))ch")
-        let aoLabel = vm.stats.audioDriver.isEmpty ? "avfoundation" : vm.stats.audioDriver
+        let aoLabel = vm.stats.audioDriver.isEmpty ? "audiounit" : vm.stats.audioDriver
+        let syncLine = String(format: "Audio: %@ · %dch · %@ → %@ [%@] · A-V: %+.0fms · OutLat: %.0fms", aCodec, aCh, aSr, outChLabel, aoLabel, vm.stats.avSyncMs, vm.stats.outputLatencyMs)
 
         return VStack(alignment: .leading, spacing: 6) {
             Text(modeHeader)
@@ -775,7 +776,7 @@ struct PlayerScreenView: View {
                 .foregroundColor(vm.stats.interpolation ? PFTheme.gold : PFTheme.textPrimary.opacity(0.95))
             Text(qualityLine)
                 .foregroundColor(vm.stats.is4KFastPath ? PFTheme.green : PFTheme.nas)
-            Text("Audio: \(aCodec) · \(aCh)ch · \(aSr) → \(outChLabel) [\(aoLabel)]")
+            Text(syncLine)
             Text(String(format: "Buffer: %.1fs | Cache: 256MiB | Dropped: %d", vm.stats.cacheSeconds, vm.stats.droppedFrames))
             Text("Sub: \(vm.subtitleStyleSummary) (HDR 150nits) | Plex Sync: \(vm.lastSyncLabel)")
         }
@@ -1744,6 +1745,23 @@ private struct OptionsPickerOverlay: View {
                                 }
                                 .buttonStyle(CinemaChipButtonStyle(isSelected: abs(vm.currentSpeed - spd) < 0.01))
                             }
+                        }
+                    }
+
+                    // 3B. Audio/Video Lip-Sync Offset (fine-tune ±25ms / ±100ms if a TV/soundbar or release needs adjustment)
+                    VStack(alignment: .leading, spacing: 12) {
+                        sectionHeader("ĐỒNG BỘ ÂM THANH (A/V SYNC)", value: vm.formattedAudioOffsetLabel)
+                        HStack(spacing: 12) {
+                            Button("-100ms") { vm.adjustAudioOffset(deltaSec: -0.100) }
+                                .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                            Button("-25ms") { vm.adjustAudioOffset(deltaSec: -0.025) }
+                                .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                            Button("0ms") { vm.setAudioOffset(0.0) }
+                                .buttonStyle(CinemaChipButtonStyle(isSelected: abs(vm.audioOffsetSec) < 0.001))
+                            Button("+25ms") { vm.adjustAudioOffset(deltaSec: 0.025) }
+                                .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                            Button("+100ms") { vm.adjustAudioOffset(deltaSec: 0.100) }
+                                .buttonStyle(CinemaChipButtonStyle(isSelected: false))
                         }
                     }
 

@@ -2030,7 +2030,7 @@ enum PlaybackDisplayMode: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .lock60Hz: return "60Hz Mượt — Direct Play 4K HDR + Nhịp khung 60Hz chuẩn xác (không chớp HDMI)"
+        case .lock60Hz: return "60Hz Mượt — 4K HDR nhịp khung 60Hz ổn định (không chớp HDMI)"
         case .autoMatch: return "Auto Hz (Chuẩn Infuse) — Tự đổi 24Hz / 50Hz (25fps) / 60Hz & HDR10 theo TV"
         case .smooth60fps: return "⚡ 60fps Nội Suy — Nội suy 60fps qua máy chủ VAAPI"
         }

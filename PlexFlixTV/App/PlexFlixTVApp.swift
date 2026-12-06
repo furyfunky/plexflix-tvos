@@ -137,7 +137,7 @@ struct RootContainerView: View {
                         ProgressView()
                             .scaleEffect(1.6)
                             .tint(PFTheme.accent)
-                        Text("Đang mở luồng Direct Play 4K…")
+                        Text("Đang tải…")
                             .font(.system(size: 26, weight: .bold))
                             .foregroundColor(.white)
                     }
@@ -259,7 +259,7 @@ struct RootContainerView: View {
                 Text("PlexFlix")
                     .font(.system(size: 44, weight: .black))
                     .foregroundColor(.white)
-                Text("FOR YOU · DIRECT PLAY · APPLE TV")
+                Text("FOR YOU · APPLE TV")
                     .font(.system(size: 16, weight: .bold))
                     .tracking(2.0)
                     .foregroundColor(PFTheme.gold)

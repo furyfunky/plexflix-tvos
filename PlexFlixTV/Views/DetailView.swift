@@ -411,7 +411,7 @@ struct DetailView: View {
                         if let ep = targetEp, detailItem.isShow {
                             return "Phát Tập \(ep.episodeNum)"
                         }
-                        return "Phát Direct Play"
+                        return "Phát"
                     }()
                     Button {
                         Task {
@@ -683,7 +683,7 @@ struct DetailView: View {
                     Image(systemName: "server.rack")
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(PFTheme.textMuted)
-                    Text(sources.count > 1 ? "Chọn nguồn Direct Play (\(sources.count) nguồn)" : "Nguồn Direct Play (1 nguồn)")
+                    Text(sources.count > 1 ? "Chọn nguồn (\(sources.count))" : "Nguồn phát")
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundColor(PFTheme.textPrimary)
                 }

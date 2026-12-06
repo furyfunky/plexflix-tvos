@@ -160,9 +160,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
     @Published var resolvedAudioTracks: [ResolvedAudioOption] = []
     @Published var resolvedSubtitleTracks: [ResolvedSubtitleOption] = []
 
-    // Subtitle Style, Delay, Speed, Aspect, Seek Steps
+    // Subtitle Style, Delay, Audio Sync, Speed, Aspect, Seek Steps
     @Published var subStyle: SubtitleStylePrefs = .default
     @Published var subOffsetSec: Double = 0.0
+    @Published var audioOffsetSec: Double = 0.0
     @Published var currentSpeed: Double = 1.0
     @Published var aspectMode: VideoAspectMode = .fit
     @Published var seekBackSec: Int = 10
@@ -485,9 +486,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         isBuffering = false
         errorMessage = nil
 
-        // Apply cinema subtitle style, delay, speed, aspect ratio, quality profile (4K Fast Path aware), and display criteria
+        // Apply cinema subtitle style, delay, audio sync, speed, aspect ratio, quality profile (4K Fast Path aware), and display criteria
         pushSubtitleStyleToMPV()
         controller?.setSubtitleDelay(isServerRemuxActive ? 0.0 : subOffsetSec)
+        controller?.setAudioDelay(audioOffsetSec)
         controller?.setSpeed(currentSpeed)
         controller?.setAspectMode(aspectMode)
         controller?.applyVideoQualityProfile(videoQualityProfile, is4K: is4KContent)
@@ -2003,6 +2005,25 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate {
         } else {
             controller?.setSubtitleDelay(rounded)
         }
+    }
+
+    var formattedAudioOffsetLabel: String {
+        let ms = Int((audioOffsetSec * 1000.0).rounded())
+        if ms == 0 { return "0 ms (Mặc định)" }
+        return ms > 0 ? "+\(ms) ms (Trễ tiếng)" : "\(ms) ms (Sớm tiếng)"
+    }
+
+    func adjustAudioOffset(deltaSec: Double) {
+        setAudioOffset(audioOffsetSec + deltaSec)
+    }
+
+    func setAudioOffset(_ newSec: Double) {
+        // Snap cleanly to 25ms steps within [-2.0s, +2.0s]
+        let clamped = max(-2.0, min(2.0, newSec))
+        let snapped = (clamped * 40.0).rounded() / 40.0
+        audioOffsetSec = abs(snapped) < 0.001 ? 0.0 : snapped
+        controller?.setAudioDelay(audioOffsetSec)
+        showPlayerToast("Đồng bộ tiếng: \(formattedAudioOffsetLabel)")
     }
 
     func setSpeed(_ speed: Double) {
