@@ -1265,7 +1265,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         quickSeekCommitTask?.cancel()
         let target = min(durationSec, max(0.0, quickSeekTargetSec))
         isQuickSeeking = false
-        commitSeek(to: target)
+        commitSeek(to: target, exact: true)
     }
 
     // MARK: - Continuous Analog Siri Remote Touchpad Scrub (Paused Mode — Apple TV+ / Infuse Feel)
@@ -1430,7 +1430,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         scrubDeltaText = nil
         scrubRepeatCount = 0
         scrubLastDir = 0
-        let restarted = commitSeek(to: target, exact: false)
+        let restarted = commitSeek(to: target, exact: true)
 
         if andResume && !restarted {
             if activeEngine == .appleNative {

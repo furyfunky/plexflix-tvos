@@ -210,9 +210,10 @@ private final class MPVCoreEngine: @unchecked Sendable {
             self.setOption(handle, "image-subs-hdr-peak", "150")
             self.setOption(handle, "blend-subtitles", "no")
 
-            // Clean EOF signaling, fast keyframe seek, Apple TV LPCM audio, custom SwiftUI OSD only
+            // Clean EOF signaling, exact frame-accurate seek (prevents +10s sticking on long-GOP HEVC), Apple TV LPCM audio, custom SwiftUI OSD only
             self.setOption(handle, "keep-open", "no")
-            self.setOption(handle, "hr-seek", "no")
+            self.setOption(handle, "hr-seek", "yes")
+            self.setOption(handle, "hr-seek-framedrop", "yes")
             self.setOption(handle, "audio-channels", "auto-safe")
             self.setOption(handle, "osd-level", "0")
             self.setOption(handle, "input-default-bindings", "no")

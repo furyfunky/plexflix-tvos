@@ -188,8 +188,8 @@ struct RootContainerView: View {
             await appState.bootstrap()
         }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background || newPhase == .inactive {
-                appState.notifyTopShelfContentChanged(force: true)
+            if newPhase == .background {
+                appState.notifyTopShelfContentChanged(force: false)
             }
         }
         .onOpenURL { url in
