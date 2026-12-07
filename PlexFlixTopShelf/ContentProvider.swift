@@ -120,12 +120,17 @@ final class ContentProvider: TVTopShelfContentProvider {
     private let cachedBaseURLKey = "plexflix_topshelf_cached_base_url_v1"
     private let lastServerKey = "plexflix_topshelf_last_server_v1"
 
+    private var topShelfUserAgent: String {
+        let ver = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "24"
+        return "PlexFlixTopShelf/\(ver)"
+    }
+
     private lazy var fastSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 4.0
         cfg.timeoutIntervalForResource = 5.5
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cfg.httpAdditionalHeaders = ["User-Agent": "PlexFlixTopShelf/20"]
+        cfg.httpAdditionalHeaders = ["User-Agent": topShelfUserAgent]
         return URLSession(configuration: cfg)
     }()
 
@@ -134,7 +139,7 @@ final class ContentProvider: TVTopShelfContentProvider {
         cfg.timeoutIntervalForRequest = 2.8
         cfg.timeoutIntervalForResource = 3.5
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cfg.httpAdditionalHeaders = ["User-Agent": "PlexFlixTopShelf/20"]
+        cfg.httpAdditionalHeaders = ["User-Agent": topShelfUserAgent]
         return URLSession(configuration: cfg)
     }()
 

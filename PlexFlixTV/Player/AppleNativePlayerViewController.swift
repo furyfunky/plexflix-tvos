@@ -15,6 +15,7 @@ protocol AppleNativePlayerDelegate: AnyObject {
     func applePlayerDidChangePlayState(_ isPlaying: Bool)
     func applePlayerDidChangeBuffering(_ isBuffering: Bool)
     func applePlayerDidBecomeReady(width: Int, height: Int, fps: Double)
+    func applePlayerDidStall()
     func applePlayerDidReachEOF()
     func applePlayerDidFail(message: String)
 }
@@ -31,9 +32,11 @@ final class AppleNativePlayerViewController: UIViewController {
     private var itemStatusObserver: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
+    private var stallObserver: NSObjectProtocol?
 
     private var desiredSpeed: Float = 1.0
     private var pendingDirectStartSec: Double = 0.0
+    private var isCurrentItemHLS: Bool = false
     private var isShutDown: Bool = false
     private var isLoadingNewItem: Bool = false
     private var isUserPaused: Bool = false
@@ -140,6 +143,10 @@ final class AppleNativePlayerViewController: UIViewController {
             NotificationCenter.default.removeObserver(failObs)
             failObserver = nil
         }
+        if let stallObs = stallObserver {
+            NotificationCenter.default.removeObserver(stallObs)
+            stallObserver = nil
+        }
     }
 
     // MARK: - Public Playback Controls
@@ -148,19 +155,21 @@ final class AppleNativePlayerViewController: UIViewController {
         _ url: URL,
         startSeconds: Double,
         headers: [String: String] = [:],
-        isHLS: Bool
+        isHLS: Bool,
+        initialInSessionSeekSec: Double = 0.0
     ) {
         guard !isShutDown else { return }
         clearItemObservers()
         didReportReadyForCurrentItem = false
         isLoadingNewItem = true
         isUserPaused = false
-        pendingDirectStartSec = isHLS ? 0.0 : max(0.0, startSeconds)
+        isCurrentItemHLS = isHLS
+        pendingDirectStartSec = isHLS ? max(0.0, initialInSessionSeekSec) : max(0.0, startSeconds)
 
         let options: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = isHLS ? 32.0 : 20.0
+        item.preferredForwardBufferDuration = isHLS ? 40.0 : 20.0
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
 
         itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
@@ -199,6 +208,17 @@ final class AppleNativePlayerViewController: UIViewController {
             Task { @MainActor [weak self] in
                 guard let self, !self.isShutDown else { return }
                 self.delegate?.applePlayerDidFail(message: errMsg)
+            }
+        }
+
+        stallObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isShutDown else { return }
+                self.delegate?.applePlayerDidStall()
             }
         }
 
@@ -242,7 +262,7 @@ final class AppleNativePlayerViewController: UIViewController {
         if pendingDirectStartSec > 0.5 {
             let target = CMTime(seconds: pendingDirectStartSec, preferredTimescale: 1000)
             pendingDirectStartSec = 0.0
-            let tol = CMTime(seconds: 0.5, preferredTimescale: 1000)
+            let tol = CMTime(seconds: isCurrentItemHLS ? 0.25 : 0.5, preferredTimescale: 1000)
             player.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, !self.isShutDown else { return }
@@ -282,11 +302,39 @@ final class AppleNativePlayerViewController: UIViewController {
         guard !isShutDown else { return }
         let clamped = max(0.0, rawSeconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 1000)
-        if exact {
-            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        let tol: CMTime
+        if isCurrentItemHLS {
+            // Avoid `.zero` seek tolerance on fMP4 HLS (can stall tvOS decoder on long-GOP H.264/HEVC)
+            tol = CMTime(seconds: exact ? 0.25 : 0.5, preferredTimescale: 1000)
+        } else if exact {
+            tol = .zero
         } else {
-            let tol = CMTime(seconds: 0.5, preferredTimescale: 1000)
-            player.seek(to: target, toleranceBefore: tol, toleranceAfter: tol)
+            tol = CMTime(seconds: 0.5, preferredTimescale: 1000)
+        }
+        player.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { [weak self] finished in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isShutDown else { return }
+                if finished && !self.isUserPaused {
+                    self.player.rate = self.desiredSpeed
+                }
+            }
+        }
+    }
+
+    func recoverFromStall() {
+        guard !isShutDown, !isUserPaused, player.currentItem != nil else { return }
+        player.rate = desiredSpeed
+        let cur = CMTimeGetSeconds(player.currentTime())
+        guard cur.isFinite && cur >= 0 else { return }
+        let nudgeTarget = CMTime(seconds: cur + 0.15, preferredTimescale: 1000)
+        let tol = CMTime(seconds: 0.5, preferredTimescale: 1000)
+        player.seek(to: nudgeTarget, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isShutDown else { return }
+                if !self.isUserPaused {
+                    self.player.rate = self.desiredSpeed
+                }
+            }
         }
     }
 

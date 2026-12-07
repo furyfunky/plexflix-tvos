@@ -196,6 +196,7 @@ private final class MPVCoreEngine: @unchecked Sendable {
             self.setOption(handle, "cache", "yes")
             self.setOption(handle, "cache-pause-wait", "1.5")
             self.setOption(handle, "demuxer-readahead-secs", "60")
+            self.setOption(handle, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3")
             self.setOption(handle, "demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
             self.setOption(handle, "http-header-fields", Self.defaultPlexHeaders.joined(separator: ","))
 

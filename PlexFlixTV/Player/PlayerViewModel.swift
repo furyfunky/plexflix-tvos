@@ -308,17 +308,28 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     private var appleNativeAudioChannels: Int = 0
     private var vttCues: [VTTCue] = []
     private var vttIsSessionRelative: Bool = false
+    private var vttPartialWindowStartSec: Double = 0.0
     private var vttPartialWindowEndSec: Double = 0.0
     private var bitmapCues: [BitmapSubCue] = []
     private var bitmapCueIndexMap: [Int: Int] = [:]
     private var bitmapDecodedCache: (index: Int, image: UIImage)? = nil
+    private var bitmapPartialWindowStartSec: Double = 0.0
     private var bitmapPartialWindowEndSec: Double = 0.0
     private var activeSubtitleOptionForPartialRefresh: ResolvedSubtitleOption? = nil
     private var lastPartialRefreshTargetSec: Double = -999.0
     private var pendingEngineSwitchStartSec: Double? = nil
     private var pendingKeepManualAudioOrdinal: Bool = false
     private var streamGeneration: Int = 0
-    private let hlsClientKey: String = "tvos-\(UUID().uuidString.prefix(8))"
+    private let hlsClientKey: String = APIClient.shared.deviceClientKey
+
+    // Stall Watchdog & Premature-EOF Self-Healing State (Apple Native + MPV)
+    private var isStartingAppleHLS: Bool = false
+    private var lastMediaAdvanceDate: Date = Date()
+    private var lastObservedMediaSec: Double = -1.0
+    private var stallRecoveryStage: Int = 0
+    private var recoveryAnchorSec: Double = -1.0
+    private var lastStallNudgeDate: Date = .distantPast
+    private var prematureEOFRestarts: Int = 0
 
     // Quick-Seek (Playing) burst state
     private var isQuickSeeking: Bool = false
@@ -542,10 +553,12 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         vttPollTask?.cancel()
         vttPollTask = nil
         vttCues = []
+        vttPartialWindowStartSec = 0.0
         vttPartialWindowEndSec = 0.0
         bitmapCues = []
         bitmapCueIndexMap = [:]
         bitmapDecodedCache = nil
+        bitmapPartialWindowStartSec = 0.0
         bitmapPartialWindowEndSec = 0.0
         activeSubtitleOptionForPartialRefresh = nil
         lastPartialRefreshTargetSec = -999.0
@@ -556,6 +569,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     private func stopCurrentAppleHLSSession() {
         appleHLSStartTask?.cancel()
         appleHLSStartTask = nil
+        isStartingAppleHLS = false
         if let sid = appleHLSSessionId, !sid.isEmpty {
             appleHLSSessionId = nil
             Task {
@@ -589,6 +603,20 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         startStream(startSeconds: initialStart)
     }
 
+    private func noteMediaClockAdvanced(to absolute: Double) {
+        if lastObservedMediaSec < 0 || abs(absolute - lastObservedMediaSec) > 0.05 {
+            lastObservedMediaSec = absolute
+            lastMediaAdvanceDate = Date()
+            if (stallRecoveryStage > 0 || prematureEOFRestarts > 0),
+               recoveryAnchorSec >= 0,
+               (absolute - recoveryAnchorSec) >= 4.0 {
+                stallRecoveryStage = 0
+                prematureEOFRestarts = 0
+                recoveryAnchorSec = -1.0
+            }
+        }
+    }
+
     func applePlayerDidUpdateTime(_ rawSeconds: Double, bufferedEndSec: Double, seekableEndSec: Double) {
         guard !isStoppedOrExited, activeEngine == .appleNative else { return }
         appleRawTimeSec = rawSeconds
@@ -596,6 +624,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         appleHLSSeekableEndSec = seekableEndSec
 
         let absolute = max(0.0, appleHLSIsActive ? (appleHLSStartOffsetSec + rawSeconds) : rawSeconds)
+        noteMediaClockAdvanced(to: absolute)
         if let committed = lastCommittedSeekSec {
             let elapsed = Date().timeIntervalSince(lastCommittedSeekDate)
             if abs(absolute - committed) <= 3.0 {
@@ -636,6 +665,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         bufferingDelayTask?.cancel()
         isBuffering = false
         errorMessage = nil
+        lastMediaAdvanceDate = Date()
 
         if width > 0 { detectedVideoWidth = width }
         if height > 0 { detectedVideoHeight = height }
@@ -656,8 +686,28 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         }
     }
 
+    func applePlayerDidStall() {
+        guard !isStoppedOrExited, activeEngine == .appleNative, isPlaying else { return }
+        let now = Date()
+        if now.timeIntervalSince(lastStallNudgeDate) >= 4.0 {
+            lastStallNudgeDate = now
+            appleController?.recoverFromStall()
+        }
+    }
+
     func applePlayerDidReachEOF() {
         guard !isStoppedOrExited, activeEngine == .appleNative else { return }
+        // Guard against premature upstream truncation on remote HLS remuxes: seamlessly continue instead of ending early!
+        if appleHLSIsActive && durationSec > 60.0 && currentTimeSec < (durationSec - 25.0) && prematureEOFRestarts < 2 {
+            prematureEOFRestarts += 1
+            recoveryAnchorSec = currentTimeSec
+            lastMediaAdvanceDate = Date()
+            pendingSubtitleKey = selectedSubtitleKey
+            showPlayerToast("Đang nối lại luồng phát…")
+            let resumeAt = min(max(0.0, durationSec - 2.0), currentTimeSec + 0.5)
+            startStream(startSeconds: resumeAt, keepManualAudioOrdinal: true)
+            return
+        }
         bufferingDelayTask?.cancel()
         isBuffering = false
         isPlaying = false
@@ -672,6 +722,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         stopCurrentAppleHLSSession()
 
         didFallbackToMPVForCurrentFile = true
+        stallRecoveryStage = 0
+        prematureEOFRestarts = 0
+        recoveryAnchorSec = -1.0
+        lastMediaAdvanceDate = Date()
         pendingSubtitleKey = selectedSubtitleKey
         showPlayerToast("Đang chuyển sang MPV cho nguồn này…")
         startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
@@ -699,6 +753,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     func mpvDidUpdateTime(_ seconds: Double) {
         guard !isStoppedOrExited, activeEngine == .mpv else { return }
         let absolute = max(0.0, isServerRemuxActive ? (remuxStartOffsetSec + seconds) : seconds)
+        noteMediaClockAdvanced(to: absolute)
         if let committed = lastCommittedSeekSec {
             let elapsed = Date().timeIntervalSince(lastCommittedSeekDate)
             if abs(absolute - committed) <= 3.0 {
@@ -749,6 +804,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             reportDualProgress(state: "paused", force: true)
         } else {
             isPausedScrubbing = false
+            lastMediaAdvanceDate = Date()
             if !showControlMenu {
                 showScrubStrip = false
                 if shouldPulsePlay {
@@ -791,6 +847,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         bufferingDelayTask?.cancel()
         isBuffering = false
         errorMessage = nil
+        lastMediaAdvanceDate = Date()
 
         // Apply cinema subtitle style, delay, audio sync, speed, aspect ratio, quality profile (4K Fast Path aware), and display criteria
         pushSubtitleStyleToMPV()
@@ -884,6 +941,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     func retryCurrentStream() {
         errorMessage = nil
         didFallbackToMPVForCurrentFile = false
+        stallRecoveryStage = 0
+        prematureEOFRestarts = 0
+        recoveryAnchorSec = -1.0
         pendingSubtitleKey = selectedSubtitleKey
         startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
     }
@@ -934,6 +994,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         isBuffering = false
         wasUserPaused = false
         isPlaying = true
+        lastMediaAdvanceDate = Date()
+        lastObservedMediaSec = -1.0
         durationSec = max(1.0, Double(playbackInfo.durationMs) / 1000.0)
         currentTimeSec = max(0.0, startSeconds)
 
@@ -1014,6 +1076,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             let clientKey = hlsClientKey
             let requestedStart = max(0.0, startSeconds)
             let preferredSubId = preferredSubStreamIdForAppleHLS(for: version)
+            isStartingAppleHLS = true
 
             appleHLSStartTask = Task { [weak self] in
                 do {
@@ -1032,6 +1095,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                         }
                         return
                     }
+                    if self.streamGeneration == gen {
+                        self.isStartingAppleHLS = false
+                    }
                     guard !Task.isCancelled, !self.isStoppedOrExited, self.streamGeneration == gen, self.activeEngine == .appleNative else {
                         if let createdSid = res.sessionId, !createdSid.isEmpty {
                             await APIClient.shared.stopAppleHLS(sessionId: createdSid)
@@ -1045,10 +1111,19 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                        let playlistURL = APIClient.shared.resolveURL(relPlaylist),
                        let activeController = self.appleController {
                         let actualStart = res.startSec ?? requestedStart
+                        let gopBackShift = requestedStart - actualStart
+                        let inSessionFineSeek = (gopBackShift > 1.2 && gopBackShift <= 15.0) ? gopBackShift : 0.0
                         self.appleHLSSessionId = res.sessionId
                         self.appleHLSStartOffsetSec = actualStart
-                        self.currentTimeSec = actualStart
-                        self.lastCommittedSeekSec = nil
+                        self.currentTimeSec = actualStart + inSessionFineSeek
+                        self.lastMediaAdvanceDate = Date()
+                        self.lastObservedMediaSec = -1.0
+                        if inSessionFineSeek > 0.0 {
+                            self.lastCommittedSeekSec = requestedStart
+                            self.lastCommittedSeekDate = Date()
+                        } else {
+                            self.lastCommittedSeekSec = nil
+                        }
                         self.appleHLSSubTimeBaseAbsolute = (res.subTimeBase == "absolute")
                         self.appleHLSEmbeddedSubs = res.embeddedSubs ?? [:]
                         self.appleHLSEmbeddedBitmapSubs = res.embeddedBitmapSubs ?? [:]
@@ -1058,7 +1133,13 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                         self.activeStreamRouteLabel = (res.audioCopied == false) ? "Apple Native (5.1)" : "Apple Native"
                         self.rebuildResolvedTrackLists()
                         self.maybeAutoSelectAppleNativeSubtitle()
-                        activeController.loadURL(playlistURL, startSeconds: 0.0, headers: [:], isHLS: true)
+                        activeController.loadURL(
+                            playlistURL,
+                            startSeconds: 0.0,
+                            headers: [:],
+                            isHLS: true,
+                            initialInSessionSeekSec: inSessionFineSeek
+                        )
                     } else {
                         self.didFallbackToMPVForCurrentFile = true
                         self.pendingSubtitleKey = self.selectedSubtitleKey
@@ -1066,7 +1147,11 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                         self.startStream(startSeconds: requestedStart, keepManualAudioOrdinal: keepManualAudioOrdinal)
                     }
                 } catch {
-                    guard let self, !Task.isCancelled, !self.isStoppedOrExited, self.streamGeneration == gen, self.activeEngine == .appleNative else {
+                    guard let self else { return }
+                    if self.streamGeneration == gen {
+                        self.isStartingAppleHLS = false
+                    }
+                    guard !Task.isCancelled, !self.isStoppedOrExited, self.streamGeneration == gen, self.activeEngine == .appleNative else {
                         return
                     }
                     self.didFallbackToMPVForCurrentFile = true
@@ -1524,6 +1609,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         let clamped = min(max(0.0, targetSec), max(1.0, durationSec))
         lastCommittedSeekSec = clamped
         lastCommittedSeekDate = Date()
+        lastMediaAdvanceDate = Date()
+        lastObservedMediaSec = -1.0
         currentTimeSec = clamped
 
         var didRestart = false
@@ -2371,12 +2458,15 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
               opt.id == selectedSubtitleKey,
               vttPollTask == nil else { return }
         let cur = currentTimeSec
-        if vttPartialWindowEndSec > 10.0 && cur >= (vttPartialWindowEndSec - 28.0) {
-            if abs(cur - lastPartialRefreshTargetSec) > 15.0 {
-                lastPartialRefreshTargetSec = cur
-                loadAppleNativeSubtitle(for: opt, preserveExistingCues: true)
-            }
-        } else if bitmapPartialWindowEndSec > 10.0 && cur >= (bitmapPartialWindowEndSec - 28.0) {
+        let needVTTExtend = vttPartialWindowEndSec > 10.0 && (
+            cur >= (vttPartialWindowEndSec - 28.0)
+            || (vttPartialWindowStartSec > 5.0 && cur < (vttPartialWindowStartSec - 2.0))
+        )
+        let needBitmapExtend = bitmapPartialWindowEndSec > 10.0 && (
+            cur >= (bitmapPartialWindowEndSec - 28.0)
+            || (bitmapPartialWindowStartSec > 5.0 && cur < (bitmapPartialWindowStartSec - 2.0))
+        )
+        if needVTTExtend || needBitmapExtend {
             if abs(cur - lastPartialRefreshTargetSec) > 15.0 {
                 lastPartialRefreshTargetSec = cur
                 loadAppleNativeSubtitle(for: opt, preserveExistingCues: true)
@@ -2476,10 +2566,12 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         vttPollTask = nil
         if !preserveExistingCues {
             vttCues = []
+            vttPartialWindowStartSec = 0.0
             vttPartialWindowEndSec = 0.0
             bitmapCues = []
             bitmapCueIndexMap = [:]
             bitmapDecodedCache = nil
+            bitmapPartialWindowStartSec = 0.0
             bitmapPartialWindowEndSec = 0.0
             activeSubtitleText = nil
             activeBitmapSubtitle = nil
@@ -2513,6 +2605,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             return
         }
 
+        let requestedWindowStartSec = max(0.0, currentTimeSec - 5.0)
         vttIsSessionRelative = isSessionRel
         let expectedSubKey = option.id
         let expectedGen = streamGeneration
@@ -2561,7 +2654,15 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                         } else {
                             self.vttCues = parsed
                         }
-                        self.vttPartialWindowEndSec = isPartial ? windowEndSec : 0.0
+                        if isPartial {
+                            self.vttPartialWindowStartSec = preserveExistingCues && self.vttPartialWindowStartSec > 0
+                                ? min(self.vttPartialWindowStartSec, requestedWindowStartSec)
+                                : requestedWindowStartSec
+                            self.vttPartialWindowEndSec = max(self.vttPartialWindowEndSec, windowEndSec)
+                        } else {
+                            self.vttPartialWindowStartSec = 0.0
+                            self.vttPartialWindowEndSec = 0.0
+                        }
                         self.updateActiveVTTSubtitle()
                     }
                     if isComplete || !isHLSSidecar {
@@ -2602,6 +2703,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             isHLSSidecar = false
         }
 
+        let requestedBitmapWindowStartSec = max(0.0, currentTimeSec - 5.0)
         let expectedSubKey = option.id
         let expectedGen = streamGeneration
 
@@ -2696,9 +2798,13 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
                     if isHLSSidecar {
                         nextIndex = max(nextIndex, res.nextIndex)
+                        self.bitmapPartialWindowStartSec = 0.0
                         self.bitmapPartialWindowEndSec = 0.0
                     } else {
-                        self.bitmapPartialWindowEndSec = res.windowEnd
+                        self.bitmapPartialWindowStartSec = preserveExistingCues && self.bitmapPartialWindowStartSec > 0
+                            ? min(self.bitmapPartialWindowStartSec, requestedBitmapWindowStartSec)
+                            : requestedBitmapWindowStartSec
+                        self.bitmapPartialWindowEndSec = max(self.bitmapPartialWindowEndSec, res.windowEnd)
                     }
 
                     if didMutate {
@@ -3114,6 +3220,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         preferredEngine = choice
         UserDefaults.standard.set(choice.rawValue, forKey: PFPrefsKey.playerEngine)
         didFallbackToMPVForCurrentFile = false
+        stallRecoveryStage = 0
+        prematureEOFRestarts = 0
+        recoveryAnchorSec = -1.0
         if choice == .appleNative && displayMode == .smooth60fps {
             displayMode = .lock60Hz
             UserDefaults.standard.set(displayMode.rawValue, forKey: Self.udDisplayModeKey)
@@ -3334,6 +3443,11 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 self.useProxyFallback = false
                 self.useCompatRemuxFallback = false
                 self.didFallbackToMPVForCurrentFile = false
+                self.stallRecoveryStage = 0
+                self.prematureEOFRestarts = 0
+                self.recoveryAnchorSec = -1.0
+                self.lastMediaAdvanceDate = Date()
+                self.lastObservedMediaSec = -1.0
                 self.selectedAudioOrdinal = 0
                 self.pendingSubtitleKey = nil
                 self.didPrewarmThumbs = false
@@ -3462,8 +3576,38 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             refreshPlaybackStats()
         }
 
-        // Periodic 10s Dual Progress Reporting while actively playing
-        if isPlaying && Date().timeIntervalSince(lastProgressSyncDate) >= 10.0 {
+        // Stall Watchdog: detect silent mid-stream freezes and self-heal seamlessly!
+        if isPlaying && !isPausedScrubbing && !isQuickSeeking && errorMessage == nil && !isStartingAppleHLS {
+            let stalledSec = Date().timeIntervalSince(lastMediaAdvanceDate)
+            if activeEngine == .appleNative {
+                if stallRecoveryStage == 0 && stalledSec >= 7.0 {
+                    stallRecoveryStage = 1
+                    recoveryAnchorSec = currentTimeSec
+                    lastStallNudgeDate = Date()
+                    appleController?.recoverFromStall()
+                } else if stallRecoveryStage == 1 && stalledSec >= 14.0 {
+                    stallRecoveryStage = 2
+                    recoveryAnchorSec = currentTimeSec
+                    lastMediaAdvanceDate = Date()
+                    pendingSubtitleKey = selectedSubtitleKey
+                    showPlayerToast("Luồng bị khựng — đang tự nối lại…")
+                    startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
+                } else if stallRecoveryStage == 2 && stalledSec >= 16.0 {
+                    stallRecoveryStage = 3
+                    applePlayerDidFail(message: "Luồng phát bị đứng quá lâu")
+                }
+            } else if activeEngine == .mpv {
+                if stallRecoveryStage < 2 && stalledSec >= 22.0 {
+                    stallRecoveryStage += 1
+                    recoveryAnchorSec = currentTimeSec
+                    lastMediaAdvanceDate = Date()
+                    mpvDidFail(message: "Luồng phát bị đứng quá lâu")
+                }
+            }
+        }
+
+        // Periodic 10s Dual Progress Reporting ONLY while actively playing (never spam frozen timestamps while stalled)
+        if isPlaying && !isBuffering && Date().timeIntervalSince(lastProgressSyncDate) >= 10.0 {
             reportDualProgress(state: "playing", force: false)
         }
     }

@@ -61,13 +61,15 @@ final class APIClient {
 
     private let defaultsKeySavedURL = "plexflix_tvos_server_url"
     private let defaultsKeyCustomURLs = "plexflix_tvos_custom_urls"
+    private let defaultsKeyClientKey = "plexflix_tvos_client_key"
 
+    let deviceClientKey: String
     private(set) var baseURL: String = ""
 
     private init() {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 18
-        cfg.timeoutIntervalForResource = 45
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 60
         cfg.httpMaximumConnectionsPerHost = 12
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: cfg)
@@ -81,6 +83,16 @@ final class APIClient {
         dcfg.timeoutIntervalForRequest = 8
         dcfg.timeoutIntervalForResource = 12
         directPlexSession = URLSession(configuration: dcfg, delegate: TrustAllSessionDelegate(), delegateQueue: nil)
+
+        if let existingKey = UserDefaults.standard.string(forKey: defaultsKeyClientKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !existingKey.isEmpty {
+            deviceClientKey = existingKey
+        } else {
+            let shortHex = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased()
+            let freshKey = "tvos-\(shortHex)"
+            UserDefaults.standard.set(freshKey, forKey: defaultsKeyClientKey)
+            deviceClientKey = freshKey
+        }
 
         baseURL = savedServerURL ?? defaultCandidateURLs().first ?? "http://192.168.1.24:8192"
     }
