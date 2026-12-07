@@ -396,7 +396,8 @@ final class APIClient {
         start: Double,
         audioOrdinal: Int,
         clientKey: String,
-        subStreamId: String = ""
+        subStreamId: String = "",
+        audioOffsetMs: Int = 0
     ) async throws -> AppleHLSSessionResponse {
         let sid = serverId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? serverId
         let rk = ratingKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ratingKey
@@ -411,6 +412,9 @@ final class APIClient {
         ]
         if !subStreamId.isEmpty {
             qItems.append(URLQueryItem(name: "sub_stream_id", value: subStreamId))
+        }
+        if audioOffsetMs != 0 {
+            qItems.append(URLQueryItem(name: "audio_offset_ms", value: String(max(-2000, min(2000, audioOffsetMs)))))
         }
         comps.queryItems = qItems
         return try await request(comps.string ?? "/api/apple-hls/\(sid)/\(rk)/\(pid)/session", timeout: 25)

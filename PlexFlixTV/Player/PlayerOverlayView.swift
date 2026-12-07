@@ -1823,43 +1823,27 @@ private struct OptionsPickerOverlay: View {
                         }
                     }
 
-                    // 3B. Audio/Video Lip-Sync (OS Auto on Apple Native, manual ±25ms / ±100ms on MPV)
+                    // 3B. Audio/Video Lip-Sync (Sample-accurate fMP4 tfdt on Apple Native + real-time delay on MPV)
                     VStack(alignment: .leading, spacing: 12) {
                         sectionHeader("ĐỒNG BỘ ÂM THANH (A/V SYNC)", value: vm.formattedAudioOffsetLabel)
-                        if vm.activeEngine == .appleNative {
-                            HStack(spacing: 10) {
-                                Image(systemName: "checkmark.seal.fill")
-                                    .foregroundColor(PFTheme.green)
-                                    .font(.system(size: 20, weight: .bold))
-                                Text("Tự động cân chỉnh phần cứng bởi Apple TV (Wireless Audio Sync & HDMI)")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundColor(PFTheme.textSecondary)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 12) {
+                                Button("-100ms") { vm.adjustAudioOffset(deltaSec: -0.100) }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                                Button("-25ms") { vm.adjustAudioOffset(deltaSec: -0.025) }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                                Button("0ms") { vm.setAudioOffset(0.0) }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: abs(vm.activeAudioOffsetSec) < 0.001))
+                                Button("+25ms") { vm.adjustAudioOffset(deltaSec: 0.025) }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
+                                Button("+100ms") { vm.adjustAudioOffset(deltaSec: 0.100) }
+                                    .buttonStyle(CinemaChipButtonStyle(isSelected: false))
                             }
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 12)
-                            .background(PFTheme.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(PFTheme.green.opacity(0.32), lineWidth: 1)
-                            )
-                        } else {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 12) {
-                                    Button("-100ms") { vm.adjustAudioOffset(deltaSec: -0.100) }
-                                        .buttonStyle(CinemaChipButtonStyle(isSelected: false))
-                                    Button("-25ms") { vm.adjustAudioOffset(deltaSec: -0.025) }
-                                        .buttonStyle(CinemaChipButtonStyle(isSelected: false))
-                                    Button("0ms") { vm.setAudioOffset(0.0) }
-                                        .buttonStyle(CinemaChipButtonStyle(isSelected: abs(vm.audioOffsetSec) < 0.001))
-                                    Button("+25ms") { vm.adjustAudioOffset(deltaSec: 0.025) }
-                                        .buttonStyle(CinemaChipButtonStyle(isSelected: false))
-                                    Button("+100ms") { vm.adjustAudioOffset(deltaSec: 0.100) }
-                                        .buttonStyle(CinemaChipButtonStyle(isSelected: false))
-                                }
-                                Text("Tự động lưu làm mặc định cho tất cả phim khi phát bằng MPV")
-                                    .font(.system(size: 18, weight: .medium))
-                                    .foregroundColor(PFTheme.textMuted)
-                            }
+                            Text(vm.activeEngine == .appleNative
+                                 ? "Đã chuẩn hóa 0ms fMP4 (zero-elst) + đồng bộ phần cứng Apple TV. Tự lưu mặc định Apple Native nếu cần tinh chỉnh thêm cho Soundbar."
+                                 : "Tự động lưu làm mặc định cho tất cả phim khi phát bằng MPV")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundColor(PFTheme.textMuted)
                         }
                     }
 

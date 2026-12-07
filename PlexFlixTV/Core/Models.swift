@@ -1987,6 +1987,7 @@ enum PFPrefsKey {
     static let preferredSubLang = "plexflix_tvos_preferred_sub_lang_v1"
     static let preferredAudioLang = "plexflix_tvos_preferred_audio_lang_v1"
     static let mpvAudioOffsetSec = "plexflix_tvos_mpv_audio_offset_sec_v1"
+    static let appleAudioOffsetSec = "plexflix_tvos_apple_audio_offset_sec_v1"
 }
 
 // MARK: - Player Preferences & Modes

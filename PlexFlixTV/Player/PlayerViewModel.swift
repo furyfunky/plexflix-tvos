@@ -169,6 +169,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     @Published var subStyle: SubtitleStylePrefs = .default
     @Published var subOffsetSec: Double = 0.0
     @Published var audioOffsetSec: Double = 0.0
+    @Published var appleAudioOffsetSec: Double = 0.0
     @Published var currentSpeed: Double = 1.0
     @Published var aspectMode: VideoAspectMode = .fit
     @Published var seekBackSec: Int = 10
@@ -409,6 +410,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     private var nextEpisodeTask: Task<Void, Never>?
     private var toastHideTask: Task<Void, Never>?
     private var appleHLSStartTask: Task<Void, Never>?
+    private var appleAudioOffsetRestartTask: Task<Void, Never>?
     private var vttPollTask: Task<Void, Never>?
     private var idlePauseStartDate: Date?
 
@@ -569,6 +571,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     private func stopCurrentAppleHLSSession() {
         appleHLSStartTask?.cancel()
         appleHLSStartTask = nil
+        appleAudioOffsetRestartTask?.cancel()
+        appleAudioOffsetRestartTask = nil
         isStartingAppleHLS = false
         if let sid = appleHLSSessionId, !sid.isEmpty {
             appleHLSSessionId = nil
@@ -673,7 +677,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
         appleController?.setSpeed(currentSpeed)
         appleController?.setAspectMode(aspectMode)
-        appleController?.setMatchContentEnabled(true)
+        appleController?.setMatchContentEnabled(displayMode != .lock60Hz)
 
         rebuildResolvedTrackLists()
         if !didAutoSelectSubForCurrentFile {
@@ -1030,13 +1034,14 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 && isNativeAudioCopy
                 && audioStreams.count <= 1
                 && !hasEmbeddedSubs
+                && abs(appleAudioOffsetSec) < 0.001
                 && !version.proxyUrl.isEmpty
 
             hideOverlaysForCleanStart()
             flashTopBanner(durationSec: 2.5)
             appleController.setSpeed(currentSpeed)
             appleController.setAspectMode(aspectMode)
-            appleController.setMatchContentEnabled(true)
+            appleController.setMatchContentEnabled(displayMode != .lock60Hz)
 
             if canPlayDirectProxyMP4, let proxyURL = APIClient.shared.resolveURL(version.proxyUrl) {
                 appleHLSIsActive = false
@@ -1076,6 +1081,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             let clientKey = hlsClientKey
             let requestedStart = max(0.0, startSeconds)
             let preferredSubId = preferredSubStreamIdForAppleHLS(for: version)
+            let reqAudioOffsetMs = Int((appleAudioOffsetSec * 1000.0).rounded())
             isStartingAppleHLS = true
 
             appleHLSStartTask = Task { [weak self] in
@@ -1087,7 +1093,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                         start: requestedStart,
                         audioOrdinal: audioOrd,
                         clientKey: clientKey,
-                        subStreamId: preferredSubId
+                        subStreamId: preferredSubId,
+                        audioOffsetMs: reqAudioOffsetMs
                     )
                     guard let self else {
                         if let createdSid = res.sessionId, !createdSid.isEmpty {
@@ -3188,11 +3195,16 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         }
     }
 
+    var activeAudioOffsetSec: Double {
+        activeEngine == .appleNative ? appleAudioOffsetSec : audioOffsetSec
+    }
+
     var formattedAudioOffsetLabel: String {
+        let ms = Int((activeAudioOffsetSec * 1000.0).rounded())
         if activeEngine == .appleNative {
-            return "Tự động (Apple TV)"
+            if ms == 0 { return "0 ms (Tự động · Apple TV)" }
+            return ms > 0 ? "+\(ms) ms (Trễ tiếng)" : "\(ms) ms (Sớm tiếng)"
         }
-        let ms = Int((audioOffsetSec * 1000.0).rounded())
         if ms == 0 { return "0 ms (Mặc định)" }
         return ms > 0 ? "+\(ms) ms (Trễ tiếng)" : "\(ms) ms (Sớm tiếng)"
     }
@@ -3205,12 +3217,25 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     func adjustAudioOffset(deltaSec: Double) {
-        setAudioOffset(audioOffsetSec + deltaSec)
+        setAudioOffset(activeAudioOffsetSec + deltaSec)
     }
 
     func setAudioOffset(_ newSec: Double) {
-        guard activeEngine == .mpv else { return }
-        audioOffsetSec = Self.sanitizeAudioOffset(newSec)
+        let sanitized = Self.sanitizeAudioOffset(newSec)
+        if activeEngine == .appleNative {
+            appleAudioOffsetSec = sanitized
+            UserDefaults.standard.set(appleAudioOffsetSec, forKey: PFPrefsKey.appleAudioOffsetSec)
+            showPlayerToast("Đồng bộ tiếng (Apple Native): \(formattedAudioOffsetLabel)")
+            appleAudioOffsetRestartTask?.cancel()
+            appleAudioOffsetRestartTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 550_000_000)
+                guard let self, !Task.isCancelled, !self.isStoppedOrExited, self.activeEngine == .appleNative else { return }
+                self.pendingSubtitleKey = self.selectedSubtitleKey
+                self.startStream(startSeconds: self.currentTimeSec, keepManualAudioOrdinal: true)
+            }
+            return
+        }
+        audioOffsetSec = sanitized
         UserDefaults.standard.set(audioOffsetSec, forKey: PFPrefsKey.mpvAudioOffsetSec)
         controller?.setAudioDelay(audioOffsetSec)
         showPlayerToast("Đồng bộ tiếng (mặc định MPV): \(formattedAudioOffsetLabel)")
@@ -3278,7 +3303,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             showPlayerToast("Đã chuyển chế độ: \(mode.shortLabel)")
             startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
         } else if activeEngine == .appleNative {
-            appleController?.setMatchContentEnabled(true)
+            appleController?.setMatchContentEnabled(mode != .lock60Hz)
             showPlayerToast("Chế độ màn hình: \(mode.shortLabel)")
         } else {
             controller?.applyDisplayCriteria(mode: mode, fps: sourceFPS, isHDR: isHDRContent)
@@ -3707,6 +3732,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         if (3...180).contains(savedFwd) { seekFwdSec = savedFwd }
         if ud.object(forKey: PFPrefsKey.mpvAudioOffsetSec) != nil {
             audioOffsetSec = Self.sanitizeAudioOffset(ud.double(forKey: PFPrefsKey.mpvAudioOffsetSec))
+        }
+        if ud.object(forKey: PFPrefsKey.appleAudioOffsetSec) != nil {
+            appleAudioOffsetSec = Self.sanitizeAudioOffset(ud.double(forKey: PFPrefsKey.appleAudioOffsetSec))
         }
     }
 
