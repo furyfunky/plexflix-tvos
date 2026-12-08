@@ -420,6 +420,33 @@ final class AppleNativePlayerViewController: UIViewController {
         return s
     }
 
+    func diagnosticSummary() -> String {
+        let cur = CMTimeGetSeconds(player.currentTime())
+        let buf = currentBufferedEndSec()
+        let seekEnd = currentSeekableEndSec()
+        let tcs: String = {
+            switch player.timeControlStatus {
+            case .playing: return "playing"
+            case .paused: return "paused"
+            case .waitingToPlayAtSpecifiedRate: return "waiting"
+            @unknown default: return "unknown"
+            }
+        }()
+        let waitReason = player.reasonForWaitingToPlay?.rawValue ?? "none"
+        let item = player.currentItem
+        let itemStatus = item?.status.rawValue ?? -1
+        let itemErr = item?.error?.localizedDescription ?? "nil"
+        let errEvt = item?.errorLog()?.events.last
+        let errLogStr = errEvt.map { "code=\($0.errorStatusCode) dom=\($0.errorDomain) msg=\($0.errorComment ?? "")" } ?? "none"
+        let accEvt = item?.accessLog()?.events.last
+        let accStr = accEvt.map { evt -> String in
+            let bps = evt.observedBitrate.isFinite ? Int(evt.observedBitrate.rounded()) : 0
+            return "stalls=\(evt.numberOfStalls) segs=\(evt.numberOfMediaRequests) bps=\(bps)"
+        } ?? "none"
+        let curStr = cur.isFinite ? String(format: "%.2f", cur) : "nan"
+        return "tcs=\(tcs) wait=\(waitReason) rate=\(player.rate) raw=\(curStr) buf=\(String(format: "%.2f", buf)) seekEnd=\(String(format: "%.2f", seekEnd)) st=\(itemStatus) err=\(itemErr) errLog=(\(errLogStr)) acc=(\(accStr))"
+    }
+
     // MARK: - Clean Shutdown
 
     func shutdown() {

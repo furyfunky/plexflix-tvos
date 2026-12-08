@@ -3609,16 +3609,28 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                     stallRecoveryStage = 1
                     recoveryAnchorSec = currentTimeSec
                     lastStallNudgeDate = Date()
+                    let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
+                    let sid = appleHLSSessionId ?? ""
+                    let rk = playbackInfo.ratingKey
+                    Task { await APIClient.shared.logClientEvent(event: "apple_stall_stage1", detail: diag, sessionId: sid, ratingKey: rk) }
                     appleController?.recoverFromStall()
                 } else if stallRecoveryStage == 1 && stalledSec >= 14.0 {
                     stallRecoveryStage = 2
                     recoveryAnchorSec = currentTimeSec
                     lastMediaAdvanceDate = Date()
                     pendingSubtitleKey = selectedSubtitleKey
+                    let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
+                    let sid = appleHLSSessionId ?? ""
+                    let rk = playbackInfo.ratingKey
+                    Task { await APIClient.shared.logClientEvent(event: "apple_stall_stage2", detail: diag, sessionId: sid, ratingKey: rk) }
                     showPlayerToast("Luồng bị khựng — đang tự nối lại…")
                     startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
                 } else if stallRecoveryStage == 2 && stalledSec >= 16.0 {
                     stallRecoveryStage = 3
+                    let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
+                    let sid = appleHLSSessionId ?? ""
+                    let rk = playbackInfo.ratingKey
+                    Task { await APIClient.shared.logClientEvent(event: "apple_stall_fallback_mpv", detail: diag, sessionId: sid, ratingKey: rk) }
                     applePlayerDidFail(message: "Luồng phát bị đứng quá lâu")
                 }
             } else if activeEngine == .mpv {

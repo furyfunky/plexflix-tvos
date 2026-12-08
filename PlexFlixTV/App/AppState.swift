@@ -229,7 +229,7 @@ final class AppState: ObservableObject {
             watchlistFeed = cached.1
             return
         }
-        if let res = try? await APIClient.shared.fetchHome(tab: "watchlist", avail: "all") {
+        if let res = try? await APIClient.shared.fetchHome(tab: "watchlist", avail: "all", refresh: force) {
             feedCache["watchlist:all"] = (Date(), res)
             watchlistFeed = res
         }

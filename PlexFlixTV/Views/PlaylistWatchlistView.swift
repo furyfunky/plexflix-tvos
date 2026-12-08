@@ -11,7 +11,12 @@ struct PlaylistWatchlistView: View {
     @State private var removingItemId: String? = nil
     @State private var deletingPlaylist: Bool = false
     @State private var playlistToDelete: PlexPlaylist? = nil
+    @State private var watchlistFilter: String = "all"
     @FocusState private var headerRefreshFocused: Bool
+
+    private let watchlistGridColumns: [GridItem] = [
+        GridItem(.adaptive(minimum: 224, maximum: 260), spacing: 30)
+    ]
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -437,43 +442,107 @@ struct PlaylistWatchlistView: View {
 
     // MARK: - Universal Plex Watchlist Section
 
+    private var allWatchlistItems: [MediaCardItem] {
+        guard let rows = appState.watchlistFeed?.rows else { return [] }
+        var seen: Set<String> = []
+        var out: [MediaCardItem] = []
+        for row in rows {
+            for item in row.items where !seen.contains(item.id) {
+                seen.insert(item.id)
+                out.append(item)
+            }
+        }
+        return out
+    }
+
+    private var filteredWatchlistItems: [MediaCardItem] {
+        let all = allWatchlistItems
+        switch watchlistFilter {
+        case "available":
+            return all.filter { $0.availability.available }
+        case "missing":
+            return all.filter { !$0.availability.available }
+        case "show":
+            return all.filter { $0.isShow }
+        case "movie":
+            return all.filter { !$0.isShow }
+        default:
+            return all
+        }
+    }
+
     @ViewBuilder
     private var watchlistSection: some View {
-        if let rows = appState.watchlistFeed?.rows, !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 26) {
-                HStack(spacing: 12) {
+        let allItems = allWatchlistItems
+        if !allItems.isEmpty {
+            let availCount = allItems.filter { $0.availability.available }.count
+            let missingCount = allItems.count - availCount
+            let showCount = allItems.filter { $0.isShow }.count
+            let movieCount = allItems.count - showCount
+            let visibleItems = filteredWatchlistItems
+
+            VStack(alignment: .leading, spacing: 22) {
+                HStack(alignment: .firstTextBaseline, spacing: 14) {
                     Image(systemName: "bookmark.fill")
                         .font(.system(size: 26, weight: .bold))
                         .foregroundColor(PFTheme.plex)
                     Text("Plex Watchlist")
                         .font(.system(size: 32, weight: .heavy))
                         .foregroundColor(PFTheme.textPrimary)
+                    Text("\(visibleItems.count) / \(allItems.count) phim")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundColor(PFTheme.textMuted)
                 }
                 .padding(.horizontal, 56)
 
-                LazyVStack(alignment: .leading, spacing: 30) {
-                    ForEach(rows) { row in
-                        MediaRowView(
-                            row: row,
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        watchlistFilterChip(id: "all", label: "Tất cả (\(allItems.count))")
+                        if availCount > 0 {
+                            watchlistFilterChip(id: "available", label: "Có sẵn (\(availCount))")
+                        }
+                        if missingCount > 0 {
+                            watchlistFilterChip(id: "missing", label: "Chưa có (\(missingCount))")
+                        }
+                        if showCount > 0 {
+                            watchlistFilterChip(id: "show", label: "Phim bộ (\(showCount))")
+                        }
+                        if movieCount > 0 {
+                            watchlistFilterChip(id: "movie", label: "Phim lẻ (\(movieCount))")
+                        }
+                    }
+                    .padding(.horizontal, 56)
+                    .padding(.vertical, 10)
+                }
+                .scrollClipDisabled()
+                .focusSection()
+
+                LazyVGrid(columns: watchlistGridColumns, spacing: 38) {
+                    ForEach(visibleItems) { item in
+                        MediaCardView(
+                            item: item,
                             contextMode: .plain,
                             onPlayDirect: { appState.playPrimarySource(of: $0) },
                             onToggleWatchlist: { target in
                                 Task {
                                     _ = await appState.toggleWatchlist(for: target)
-                                    await appState.loadWatchlistFeed(force: true)
+                                    await appState.loadWatchlistFeed(force: false)
                                 }
                             },
                             onToggleWatched: { target in
                                 Task {
                                     await appState.toggleItemWatched(target)
-                                    await appState.loadWatchlistFeed(force: true)
+                                    await appState.loadWatchlistFeed(force: false)
                                 }
                             }
-                        ) { item in
-                            appState.openItem(item)
+                        ) { selected in
+                            appState.openItem(selected)
                         }
                     }
                 }
+                .padding(.horizontal, 56)
+                .padding(.vertical, 12)
+                .focusSection()
             }
         } else {
             VStack(alignment: .leading, spacing: 12) {
@@ -491,6 +560,15 @@ struct PlaylistWatchlistView: View {
             }
             .padding(.horizontal, 56)
         }
+    }
+
+    private func watchlistFilterChip(id: String, label: String) -> some View {
+        Button {
+            watchlistFilter = id
+        } label: {
+            Text(label)
+        }
+        .buttonStyle(CinemaChipButtonStyle(isSelected: watchlistFilter == id))
     }
 
     // MARK: - Actions & Data Loading

@@ -256,14 +256,18 @@ final class APIClient {
 
     // MARK: - Discovery, Feeds & Catalog
 
-    func fetchHome(tab: String, avail: String) async throws -> HomeFeedResponse {
+    func fetchHome(tab: String, avail: String, refresh: Bool = false) async throws -> HomeFeedResponse {
         var comps = URLComponents()
         comps.path = "/api/home"
-        comps.queryItems = [
+        var q: [URLQueryItem] = [
             URLQueryItem(name: "tab", value: tab),
             URLQueryItem(name: "avail", value: avail)
         ]
-        return try await request(comps.string ?? "/api/home")
+        if refresh {
+            q.append(URLQueryItem(name: "refresh", value: "1"))
+        }
+        comps.queryItems = q
+        return try await request(comps.string ?? "/api/home", timeout: refresh ? 35 : 22)
     }
 
     func fetchTaxonomy() async throws -> TaxonomyResponse {
@@ -674,5 +678,15 @@ final class APIClient {
     func fetchJobLog(_ jobId: String, tail: Int = 120) async throws -> JobLogResponse {
         let jid = jobId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jobId
         return try await request("/api/jobs/\(jid)/log?tail=\(tail)")
+    }
+
+    func logClientEvent(event: String, detail: String, sessionId: String = "", ratingKey: String = "") async {
+        let body: [String: Any] = [
+            "event": event,
+            "detail": detail,
+            "session_id": sessionId,
+            "rating_key": ratingKey
+        ]
+        let _: SimpleOKResponse? = try? await request("/api/client-log", method: "POST", body: body, timeout: 4.0)
     }
 }
