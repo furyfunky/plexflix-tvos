@@ -5,7 +5,34 @@ import AVFoundation
 import AVKit
 import CoreMedia
 
-// MARK: - Apple Native AVPlayer Delegate (OS-Level Hardware Lip-Sync, Wireless Audio Sync & Dolby Atmos)
+// MARK: - Playback Telemetry Stats (Single Perfected Apple Native Engine)
+
+struct PlaybackStats: Equatable {
+    var videoCodec: String = ""
+    var width: Int = 0
+    var height: Int = 0
+    var fps: Double = 0
+    var displayFps: Double = 0
+    var videoSync: String = ""
+    var hwdec: String = ""
+    var colorTrc: String = ""
+    var audioCodec: String = ""
+    var audioChannels: Int = 0
+    var outputAudioChannels: Int = 0
+    var sampleRate: Int = 0
+    var cacheSeconds: Double = 0
+    var droppedFrames: Int = 0
+    var bitrateKbps: Int = 0
+    var is4KFastPath: Bool = false
+    var audioDriver: String = ""
+    var matchFrameRateEnabled: Bool = false
+    var displayCriteriaActive: Bool = false
+    var videoCopied: Bool = true
+    var audioCopied: Bool = true
+    var outputLatencyMs: Double = 0
+}
+
+// MARK: - Apple Native AVPlayer Delegate (OS-Level Hardware Lip-Sync, Match Content & Dolby Atmos)
 
 @MainActor
 protocol AppleNativePlayerDelegate: AnyObject {
@@ -33,8 +60,11 @@ final class AppleNativePlayerViewController: UIViewController {
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
     private var stallObserver: NSObjectProtocol?
+    private var audioRouteObserver: NSObjectProtocol?
+    private var displayCriteriaFallbackTask: Task<Void, Never>?
 
     private var desiredSpeed: Float = 1.0
+    private var matchContentEnabled: Bool = true
     private var pendingDirectStartSec: Double = 0.0
     private var isCurrentItemHLS: Bool = false
     private var isShutDown: Bool = false
@@ -59,7 +89,7 @@ final class AppleNativePlayerViewController: UIViewController {
 
         playerVC.player = player
         playerVC.showsPlaybackControls = false
-        playerVC.appliesPreferredDisplayCriteriaAutomatically = true
+        playerVC.appliesPreferredDisplayCriteriaAutomatically = matchContentEnabled
         playerVC.videoGravity = .resizeAspect
 
         addChild(playerVC)
@@ -78,18 +108,20 @@ final class AppleNativePlayerViewController: UIViewController {
         }
     }
 
-    // Idle timer ownership is centralized in PlayerViewModel + PlayerScreenView so
-    // switching between Apple Native and MPV never races on UIApplication.shared.isIdleTimerDisabled.
-
-    // MARK: - Audio Session (Let tvOS CoreAudio + Wireless Audio Sync + Dolby Atmos negotiate natively!)
+    // MARK: - Audio Session (tvOS CoreAudio + Long-Form Video Policy + Dolby MAT Atmos / eARC Sync)
 
     private func configureAudioSession() {
+        let session = AVAudioSession.sharedInstance()
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .moviePlayback, options: [])
+            try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [])
             try session.setActive(true)
         } catch {
-            // Non-fatal
+            do {
+                try session.setCategory(.playback, mode: .moviePlayback, options: [])
+                try session.setActive(true)
+            } catch {
+                // Non-fatal
+            }
         }
     }
 
@@ -130,9 +162,22 @@ final class AppleNativePlayerViewController: UIViewController {
                 }
             }
         }
+
+        audioRouteObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isShutDown else { return }
+                self.configureAudioSession()
+            }
+        }
     }
 
     private func clearItemObservers() {
+        displayCriteriaFallbackTask?.cancel()
+        displayCriteriaFallbackTask = nil
         itemStatusObserver?.invalidate()
         itemStatusObserver = nil
         if let endObs = endObserver {
@@ -160,13 +205,25 @@ final class AppleNativePlayerViewController: UIViewController {
     ) {
         guard !isShutDown else { return }
         clearItemObservers()
+        configureAudioSession()
         didReportReadyForCurrentItem = false
         isLoadingNewItem = true
         isUserPaused = false
         isCurrentItemHLS = isHLS
         pendingDirectStartSec = isHLS ? max(0.0, initialInSessionSeekSec) : max(0.0, startSeconds)
 
-        let options: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
+        // Apply display criteria mode BEFORE replacing AVPlayerItem so tvOS negotiates Match Frame Rate / HDR cleanly at load
+        playerVC.appliesPreferredDisplayCriteriaAutomatically = matchContentEnabled
+        if !matchContentEnabled {
+            view.window?.avDisplayManager.preferredDisplayCriteria = nil
+        }
+
+        var options: [String: Any] = [
+            AVURLAssetPreferPreciseDurationAndTimingKey: true
+        ]
+        if !headers.isEmpty {
+            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+        }
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = isHLS ? 40.0 : 20.0
@@ -237,13 +294,14 @@ final class AppleNativePlayerViewController: UIViewController {
             delegate?.applePlayerDidUpdateDuration(dur)
         }
 
-        // Extract natural video dimensions & FPS asynchronously (modern tvOS 17 async API)
+        // Extract natural video dimensions, FPS, and formatDescription asynchronously (tvOS 17 async API)
         let asset = item.asset
         Task { @MainActor [weak self] in
             guard let self, !self.isShutDown else { return }
             var w = 0
             var h = 0
             var fps = 23.976
+            var detectedFmtDesc: CMVideoFormatDescription? = nil
             if let tracks = try? await asset.loadTracks(withMediaType: .video), let vt = tracks.first {
                 if let size = try? await vt.load(.naturalSize) {
                     w = Int(abs(size.width).rounded())
@@ -252,11 +310,20 @@ final class AppleNativePlayerViewController: UIViewController {
                 if let rate = try? await vt.load(.nominalFrameRate), rate >= 15.0 {
                     fps = Double(rate)
                 }
+                if let descs = try? await vt.load(.formatDescriptions), let first = descs.first {
+                    detectedFmtDesc = first
+                }
             }
             if w > 0 { self.lastDetectedWidth = w }
             if h > 0 { self.lastDetectedHeight = h }
             if fps >= 15.0 { self.lastDetectedFPS = fps }
             self.delegate?.applePlayerDidBecomeReady(width: w, height: h, fps: fps)
+
+            // Safety fallback: if AVPlayerViewController (embedded as child VC) didn't push preferredDisplayCriteria
+            // within 0.6s while Auto Hz is enabled, apply the track's exact native CMVideoFormatDescription directly!
+            if self.matchContentEnabled, let fmtDesc = detectedFmtDesc {
+                self.scheduleDisplayCriteriaFallback(fps: Float(self.lastDetectedFPS), formatDescription: fmtDesc)
+            }
         }
 
         if pendingDirectStartSec > 0.5 {
@@ -273,6 +340,23 @@ final class AppleNativePlayerViewController: UIViewController {
             }
         } else if !isUserPaused && player.timeControlStatus == .paused {
             player.rate = desiredSpeed
+        }
+    }
+
+    private func scheduleDisplayCriteriaFallback(fps: Float, formatDescription: CMVideoFormatDescription) {
+        displayCriteriaFallbackTask?.cancel()
+        displayCriteriaFallbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard let self, !Task.isCancelled, !self.isShutDown, self.matchContentEnabled else { return }
+            guard let window = self.view.window else { return }
+            let dm = window.avDisplayManager
+            guard dm.isDisplayCriteriaMatchingEnabled,
+                  !dm.isDisplayModeSwitchInProgress,
+                  dm.preferredDisplayCriteria == nil else {
+                return
+            }
+            let safeFps: Float = (fps >= 15.0 && fps <= 120.0) ? fps : 23.976
+            dm.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: safeFps, formatDescription: formatDescription)
         }
     }
 
@@ -357,7 +441,25 @@ final class AppleNativePlayerViewController: UIViewController {
     }
 
     func setMatchContentEnabled(_ enabled: Bool) {
+        matchContentEnabled = enabled
         playerVC.appliesPreferredDisplayCriteriaAutomatically = enabled
+        if !enabled {
+            displayCriteriaFallbackTask?.cancel()
+            displayCriteriaFallbackTask = nil
+            view.window?.avDisplayManager.preferredDisplayCriteria = nil
+        } else if let item = player.currentItem, item.status == .readyToPlay {
+            let asset = item.asset
+            let fpsSnapshot = Float(lastDetectedFPS)
+            Task { @MainActor [weak self] in
+                guard let self, !self.isShutDown, self.matchContentEnabled else { return }
+                if let tracks = try? await asset.loadTracks(withMediaType: .video),
+                   let vt = tracks.first,
+                   let descs = try? await vt.load(.formatDescriptions),
+                   let first = descs.first {
+                    self.scheduleDisplayCriteriaFallback(fps: fpsSnapshot, formatDescription: first)
+                }
+            }
+        }
     }
 
     func currentBufferedEndSec() -> Double {
@@ -386,17 +488,22 @@ final class AppleNativePlayerViewController: UIViewController {
         return maxEnd
     }
 
-    func queryStats(videoCodecHint: String, audioCodecHint: String, audioChannelsHint: Int) -> MPVPlaybackStats {
+    func queryStats(
+        videoCodecHint: String,
+        audioCodecHint: String,
+        audioChannelsHint: Int,
+        videoCopied: Bool = true,
+        audioCopied: Bool = true
+    ) -> PlaybackStats {
         let session = AVAudioSession.sharedInstance()
-        var s = MPVPlaybackStats()
+        var s = PlaybackStats()
         s.videoCodec = videoCodecHint
         s.width = lastDetectedWidth
         s.height = lastDetectedHeight
         s.fps = lastDetectedFPS
         s.displayFps = Double(view.window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond)
         s.videoSync = "apple-os-sync"
-        s.interpolation = false
-        s.hwdec = "Apple AVFoundation"
+        s.hwdec = "Apple AVFoundation (VideoToolbox)"
         s.audioCodec = audioCodecHint
         s.audioChannels = audioChannelsHint
         s.outputAudioChannels = session.outputNumberOfChannels
@@ -413,9 +520,11 @@ final class AppleNativePlayerViewController: UIViewController {
             s.droppedFrames = max(0, log.numberOfDroppedVideoFrames)
         }
         s.is4KFastPath = (lastDetectedWidth >= 2560 || lastDetectedHeight >= 1600)
-        s.audioDriver = "AVFoundation Native"
+        s.audioDriver = "CoreAudio Long-Form"
         s.matchFrameRateEnabled = view.window?.avDisplayManager.isDisplayCriteriaMatchingEnabled ?? false
-        s.avSyncMs = 0.0
+        s.displayCriteriaActive = (view.window?.avDisplayManager.preferredDisplayCriteria != nil) || (matchContentEnabled && s.matchFrameRateEnabled)
+        s.videoCopied = videoCopied
+        s.audioCopied = audioCopied
         s.outputLatencyMs = session.outputLatency * 1000.0
         return s
     }
@@ -443,8 +552,10 @@ final class AppleNativePlayerViewController: UIViewController {
             let bps = evt.observedBitrate.isFinite ? Int(evt.observedBitrate.rounded()) : 0
             return "stalls=\(evt.numberOfStalls) segs=\(evt.numberOfMediaRequests) bps=\(bps)"
         } ?? "none"
+        let dm = view.window?.avDisplayManager
+        let matchStr = dm.map { "match=\($0.isDisplayCriteriaMatchingEnabled) crit=\($0.preferredDisplayCriteria != nil)" } ?? "dm=nil"
         let curStr = cur.isFinite ? String(format: "%.2f", cur) : "nan"
-        return "tcs=\(tcs) wait=\(waitReason) rate=\(player.rate) raw=\(curStr) buf=\(String(format: "%.2f", buf)) seekEnd=\(String(format: "%.2f", seekEnd)) st=\(itemStatus) err=\(itemErr) errLog=(\(errLogStr)) acc=(\(accStr))"
+        return "tcs=\(tcs) wait=\(waitReason) rate=\(player.rate) raw=\(curStr) buf=\(String(format: "%.2f", buf)) seekEnd=\(String(format: "%.2f", seekEnd)) st=\(itemStatus) \(matchStr) err=\(itemErr) errLog=(\(errLogStr)) acc=(\(accStr))"
     }
 
     // MARK: - Clean Shutdown
@@ -457,10 +568,15 @@ final class AppleNativePlayerViewController: UIViewController {
             player.removeTimeObserver(obs)
             timeObserver = nil
         }
+        if let routeObs = audioRouteObserver {
+            NotificationCenter.default.removeObserver(routeObs)
+            audioRouteObserver = nil
+        }
         statusObserver?.invalidate()
         statusObserver = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
+        view.window?.avDisplayManager.preferredDisplayCriteria = nil
     }
 }
 

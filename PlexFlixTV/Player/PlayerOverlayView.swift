@@ -338,16 +338,11 @@ struct PlayerScreenView: View {
 
     var body: some View {
         ZStack {
-            // Layer 0: Dual-Engine Cinema Canvas (Apple Native AVPlayer OS-Sync default, libmpv fallback/option)
+            // Layer 0: Single Perfected Apple Native Cinema Canvas (Hardware OS Lip-Sync, Match Content, HDR/DoVi, Atmos)
             Color.black.ignoresSafeArea()
-            if vm.activeEngine == .appleNative {
-                AppleNativePlayerView(coordinator: vm)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-            } else {
-                MPVMetalPlayerView(coordinator: vm)
-                    .ignoresSafeArea()
-            }
+            AppleNativePlayerView(coordinator: vm)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
 
             // Native UIKit Siri Remote Capture Surface (Clickpad arrows + Continuous Analog Touchpad Scrub when paused!)
             PFPlayerRemoteCaptureView(
@@ -374,36 +369,34 @@ struct PlayerScreenView: View {
             .allowsHitTesting(isCanvasCaptureActive)
             .zIndex(1)
 
-            // Layer 0.5: Cinema WebVTT & Native PGS/VobSub Bitmap Subtitle Renderer for Apple Native AVPlayer
-            if vm.activeEngine == .appleNative {
-                if let activeBitmap = vm.activeBitmapSubtitle {
-                    CinemaBitmapSubtitleOverlayView(
-                        bitmap: activeBitmap,
-                        videoAspectRatio: vm.effectiveVideoAspectRatio,
-                        aspectMode: vm.aspectMode,
-                        hudLiftPct: vm.currentSubtitleHudLiftPct
-                    )
-                    .ignoresSafeArea()
-                    .zIndex(4)
+            // Layer 0.5: Cinema WebVTT & Native PGS/VobSub Bitmap Subtitle Renderer
+            if let activeBitmap = vm.activeBitmapSubtitle {
+                CinemaBitmapSubtitleOverlayView(
+                    bitmap: activeBitmap,
+                    videoAspectRatio: vm.effectiveVideoAspectRatio,
+                    aspectMode: vm.aspectMode,
+                    hudLiftPct: vm.currentSubtitleHudLiftPct
+                )
+                .ignoresSafeArea()
+                .zIndex(4)
+            }
+            let displaySubText: String? = {
+                if let active = vm.activeSubtitleText, !active.isEmpty {
+                    return active
                 }
-                let displaySubText: String? = {
-                    if let active = vm.activeSubtitleText, !active.isEmpty {
-                        return active
-                    }
-                    if vm.showSubtitleStyleOverlay && vm.activeBitmapSubtitle == nil {
-                        return "Phụ đề xem trước · PlexFlix Cinema"
-                    }
-                    return nil
-                }()
-                if let subText = displaySubText {
-                    CinemaSubtitleOverlayView(
-                        text: subText,
-                        style: vm.subStyle,
-                        hudLiftPct: vm.currentSubtitleHudLiftPct
-                    )
-                    .ignoresSafeArea()
-                    .zIndex(4)
+                if vm.showSubtitleStyleOverlay && vm.activeBitmapSubtitle == nil {
+                    return "Phụ đề xem trước · PlexFlix Cinema"
                 }
+                return nil
+            }()
+            if let subText = displaySubText {
+                CinemaSubtitleOverlayView(
+                    text: subText,
+                    style: vm.subStyle,
+                    hudLiftPct: vm.currentSubtitleHudLiftPct
+                )
+                .ignoresSafeArea()
+                .zIndex(4)
             }
 
             // Subtle bottom-weighted backdrop ONLY when Layer 3 Control Menu is explicitly open
@@ -746,7 +739,7 @@ struct PlayerScreenView: View {
 
             Text(vm.displayMode.shortLabel)
                 .font(.system(size: 17, weight: .bold))
-                .foregroundColor(vm.displayMode == .smooth60fps ? PFTheme.gold : PFTheme.textSecondary)
+                .foregroundColor(vm.displayMode == .autoMatch ? PFTheme.green : PFTheme.textSecondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(Color.black.opacity(0.45), in: Capsule(style: .continuous))
@@ -774,52 +767,29 @@ struct PlayerScreenView: View {
         let vCodec = !vm.stats.videoCodec.isEmpty ? vm.stats.videoCodec.uppercased() : (ver?.videoCodec.uppercased() ?? "HEVC")
         let width = vm.stats.width > 0 ? vm.stats.width : (ver?.videoStreams.first?.width ?? 0)
         let height = vm.stats.height > 0 ? vm.stats.height : (ver?.videoStreams.first?.height ?? 0)
-        let fps = vm.displayMode == .smooth60fps ? 60.0 : vm.sourceFPS
+        let fps = vm.sourceFPS
         let hdrText = vm.hdrBadgeLabel ?? (!vm.stats.colorTrc.isEmpty ? vm.stats.colorTrc.uppercased() : "SDR")
         let bitrateStr = vm.stats.bitrateKbps > 0 ? String(format: " · %.1f Mbps", Double(vm.stats.bitrateKbps) / 1000.0) : ""
         let aCodec = !vm.stats.audioCodec.isEmpty ? vm.stats.audioCodec.uppercased() : (ver?.audioCodec.uppercased() ?? "AUDIO")
         let aCh = vm.stats.audioChannels > 0 ? vm.stats.audioChannels : (ver?.audioChannels ?? 2)
         let aSr = vm.stats.sampleRate > 0 ? "\(vm.stats.sampleRate)Hz" : "48000Hz"
-        let isAppleNative = vm.activeEngine == .appleNative
-        let hwdecStr = isAppleNative
-            ? "Apple AVFoundation (VideoToolbox)"
-            : (vm.stats.hwdec.isEmpty ? "VideoToolbox" : "VideoToolbox (\(vm.stats.hwdec))")
+        let hwdecStr = vm.stats.hwdec.isEmpty ? "Apple AVFoundation (VideoToolbox)" : vm.stats.hwdec
 
-        let modeHeader: String
-        let modeColor: Color
-        if isAppleNative {
-            modeHeader = "● \(vm.activeStreamRouteLabel.uppercased()) · OS HARDWARE A/V SYNC"
-            modeColor = PFTheme.green
-        } else if vm.useCompatRemuxFallback {
-            modeHeader = "● COMPAT STREAM (1080p H.264 Fallback)"
-            modeColor = PFTheme.amber
-        } else if vm.displayMode == .smooth60fps {
-            modeHeader = "● 60FPS SMOOTH MOTION (VAAPI 60Hz)"
-            modeColor = PFTheme.gold
-        } else {
-            modeHeader = "● \(vm.activeStreamRouteLabel.uppercased()) · \(vm.displayMode.shortLabel)"
-            modeColor = PFTheme.green
-        }
+        let modeHeader = "● \(vm.activeStreamRouteLabel.uppercased()) · OS HARDWARE A/V SYNC"
+        let modeColor = PFTheme.green
 
-        let syncModeStr = vm.stats.videoSync.isEmpty ? (vm.displayMode == .autoMatch ? "audio" : "display-resample") : vm.stats.videoSync
         let dispHz = vm.stats.displayFps > 1.0 ? vm.stats.displayFps : 60.0
-        let interpStr = vm.stats.interpolation
-            ? "GPU \(vm.stats.tscale.isEmpty ? "oversample" : vm.stats.tscale) ON"
-            : "OFF"
-        let matchTag = vm.stats.matchFrameRateEnabled ? "MatchHz: BẬT" : "MatchHz: TẮT"
-        let motionLine = isAppleNative
-            ? String(format: "Sync: Apple OS Hardware Lip-Sync @ %.2fHz (%@)", dispHz, matchTag)
-            : String(format: "Motion: %@ · Interp: %@ @ %.2fHz (%@ · Mistimed: %d)", syncModeStr, interpStr, dispHz, matchTag, vm.stats.mistimedFrames)
-        let scalerStr = vm.stats.scalerName.isEmpty ? (vm.is4KContent ? "bilinear" : "spline36") : vm.stats.scalerName
-        let fastTag = isAppleNative
-            ? "Apple Native Zero-Transcode fMP4 (Chuẩn Infuse)"
-            : (vm.stats.is4KFastPath ? "⚡ 4K Fast Path (Chuẩn Infuse)" : "\(vm.videoQualityProfile.shortLabel) (\(scalerStr)\(vm.stats.debandEnabled ? " + Deband" : ""))")
-        let qualityLine = "Pipeline: \(fastTag)"
+        let matchTag = vm.stats.displayCriteriaActive
+            ? "MatchHz: ĐANG KHỚP"
+            : (vm.stats.matchFrameRateEnabled ? "MatchHz: SẴN SÀNG" : "MatchHz: TẮT")
+        let motionLine = String(format: "Sync: Apple OS Hardware Lip-Sync @ %.2fHz (%@)", dispHz, matchTag)
+        let pipelineDesc = vm.stats.videoCopied
+            ? "Zero-Transcode fMP4 (0ms A/V · Chuẩn Infuse)"
+            : "VAAPI H.264 fMP4 (Tương thích phổ quát)"
+        let qualityLine = "Pipeline: \(pipelineDesc)"
         let outChLabel = vm.stats.outputAudioChannels >= 8 ? "7.1" : (vm.stats.outputAudioChannels >= 6 ? "5.1" : "\(max(2, vm.stats.outputAudioChannels))ch")
-        let aoLabel = vm.stats.audioDriver.isEmpty ? "audiounit" : vm.stats.audioDriver
-        let syncLine = isAppleNative
-            ? String(format: "Audio: %@ · %dch · %@ → %@ [%@] · A-V: OS Auto · OutLat: %.0fms", aCodec, aCh, aSr, outChLabel, aoLabel, vm.stats.outputLatencyMs)
-            : String(format: "Audio: %@ · %dch · %@ → %@ LPCM [%@] · A-V: %+.0fms · OutLat: %.0fms", aCodec, aCh, aSr, outChLabel, aoLabel, vm.stats.avSyncMs, vm.stats.outputLatencyMs)
+        let aoLabel = vm.stats.audioDriver.isEmpty ? "CoreAudio Long-Form" : vm.stats.audioDriver
+        let syncLine = String(format: "Audio: %@ · %dch · %@ → %@ [%@] · Offset: %@ · OutLat: %.0fms", aCodec, aCh, aSr, outChLabel, aoLabel, vm.formattedAudioOffsetLabel, vm.stats.outputLatencyMs)
 
         return VStack(alignment: .leading, spacing: 6) {
             Text(modeHeader)
@@ -829,11 +799,11 @@ struct PlayerScreenView: View {
             Text("Video Decoder: \(hwdecStr)")
             Text(String(format: "Video: %@ · %dx%d @ %.2ffps (%@)%@", vCodec, width, height, fps, hdrText, bitrateStr))
             Text(motionLine)
-                .foregroundColor(vm.stats.interpolation ? PFTheme.gold : PFTheme.textPrimary.opacity(0.95))
+                .foregroundColor(vm.stats.displayCriteriaActive ? PFTheme.green : PFTheme.textPrimary.opacity(0.95))
             Text(qualityLine)
                 .foregroundColor(vm.stats.is4KFastPath ? PFTheme.green : PFTheme.nas)
             Text(syncLine)
-            Text(String(format: "Buffer: %.1fs | Cache: 256MiB | Dropped: %d", vm.stats.cacheSeconds, vm.stats.droppedFrames))
+            Text(String(format: "Buffer: %.1fs | Dropped: %d", vm.stats.cacheSeconds, vm.stats.droppedFrames))
             Text("Sub: \(vm.subtitleStyleSummary) (HDR 150nits) | Plex Sync: \(vm.lastSyncLabel)")
         }
         .font(.system(size: 18, weight: .medium, design: .monospaced))
@@ -1735,24 +1705,7 @@ private struct OptionsPickerOverlay: View {
         ) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 28) {
-                    // 0. Playback Engine (Apple Native Infuse-grade OS hardware A/V sync vs MPV)
-                    VStack(alignment: .leading, spacing: 12) {
-                        let engineDesc = (vm.preferredEngine == .appleNative && vm.activeEngine == .mpv)
-                            ? "Tự động dùng MPV cho nguồn hiện tại"
-                            : vm.preferredEngine.title
-                        sectionHeader("ĐỘNG CƠ PHÁT (TỰ ĐỘNG KHỚP TIẾNG)", value: engineDesc)
-                        HStack(spacing: 14) {
-                            ForEach(PlaybackEngineChoice.allCases) { choice in
-                                Button(choice.shortLabel) {
-                                    vm.setPlaybackEngine(choice)
-                                }
-                                .buttonStyle(CinemaChipButtonStyle(isSelected: vm.preferredEngine == choice))
-                                .focused($focusedOption, equals: "engine:\(choice.rawValue)")
-                            }
-                        }
-                    }
-
-                    // 1. Display Mode (60Hz / Auto Hz / 60fps VAAPI)
+                    // 1. Display Mode (Auto Hz Infuse-standard vs 60Hz)
                     VStack(alignment: .leading, spacing: 12) {
                         sectionHeader("CHẾ ĐỘ MÀN HÌNH & TẦN SỐ QUÉT", value: vm.displayMode.title)
                         HStack(spacing: 14) {
@@ -1762,21 +1715,6 @@ private struct OptionsPickerOverlay: View {
                                 }
                                 .buttonStyle(CinemaChipButtonStyle(isSelected: vm.displayMode == mode))
                                 .focused($focusedOption, equals: "mode:\(mode.rawValue)")
-                            }
-                        }
-                    }
-
-                    // 1B. Video Quality & GPU Pipeline (MPV shader-specific)
-                    if vm.activeEngine == .mpv {
-                        VStack(alignment: .leading, spacing: 12) {
-                            sectionHeader("CHẤT LƯỢNG HÌNH ẢNH & PIPELINE 4K", value: vm.videoQualityProfile.title)
-                            HStack(spacing: 14) {
-                                ForEach(VideoQualityProfile.allCases) { profile in
-                                    Button(profile.shortLabel) {
-                                        vm.setVideoQualityProfile(profile)
-                                    }
-                                    .buttonStyle(CinemaChipButtonStyle(isSelected: vm.videoQualityProfile == profile))
-                                }
                             }
                         }
                     }
@@ -1839,9 +1777,7 @@ private struct OptionsPickerOverlay: View {
                                 Button("+100ms") { vm.adjustAudioOffset(deltaSec: 0.100) }
                                     .buttonStyle(CinemaChipButtonStyle(isSelected: false))
                             }
-                            Text(vm.activeEngine == .appleNative
-                                 ? "Đã chuẩn hóa 0ms fMP4 (zero-elst) + đồng bộ phần cứng Apple TV. Tự lưu mặc định Apple Native nếu cần tinh chỉnh thêm cho Soundbar."
-                                 : "Tự động lưu làm mặc định cho tất cả phim khi phát bằng MPV")
+                            Text("Đã chuẩn hóa 0ms fMP4 (không sidx/elst) + Match Frame Rate & CoreAudio Long-Form (chuẩn Infuse). Chỉ cần chỉnh nếu bản phim gốc bị lệch tiếng.")
                                 .font(.system(size: 18, weight: .medium))
                                 .foregroundColor(PFTheme.textMuted)
                         }
@@ -1963,7 +1899,7 @@ private struct OptionsPickerOverlay: View {
         }
         .onAppear {
             DispatchQueue.main.async {
-                focusedOption = "engine:\(vm.preferredEngine.rawValue)"
+                focusedOption = "mode:\(vm.displayMode.rawValue)"
             }
         }
     }

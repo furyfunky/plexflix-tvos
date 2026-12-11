@@ -56,33 +56,16 @@ jobs:
       - name: Generate Xcode project with XcodeGen
         run: xcodegen generate
 
-      - name: Cache Swift Package Manager checkouts
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            build/SourcePackages
-          key: spm-tvos-${{ hashFiles('project.yml') }}
-          restore-keys: |
-            spm-tvos-
-
-      - name: Resolve SPM dependencies (MPVKit)
-        run: |
-          xcodebuild -resolvePackageDependencies \
-            -project PlexFlixTV.xcodeproj \
-            -scheme PlexFlixTV \
-            -clonedSourcePackagesDirPath build/SourcePackages
-
       - name: Build unsigned tvOS app (Release, arm64)
         run: |
           set -o pipefail
+          mkdir -p build
           xcodebuild build \
             -project PlexFlixTV.xcodeproj \
             -scheme PlexFlixTV \
             -configuration Release \
             -sdk appletvos \
             -destination 'generic/platform=tvOS' \
-            -clonedSourcePackagesDirPath build/SourcePackages \
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -119,7 +102,7 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
           name: "PlexFlix Apple TV (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest Build' }})"
           body: |
-            Bản build native **PlexFlix cho Apple TV 4K (tvOS)** sử dụng **SwiftUI + MPVKit (Metal/MoltenVK + VideoToolbox + libass + libdovi)** kết nối trực tiếp máy chủ PlexFlix LAN/Tailscale.
+            Bản build native **PlexFlix cho Apple TV 4K (tvOS)** sử dụng trình phát hợp nhất **Apple Native AVFoundation (VideoToolbox + CoreAudio Long-Form + Match Frame Rate/HDR10/Dolby Vision + Dolby Atmos + phụ đề SRT/ASS/PGS/VobSub)** kết nối trực tiếp máy chủ PlexFlix LAN/Tailscale.
 
             Cài đặt qua `atvloadly`: tải file `PlexFlix-AppleTV.ipa` hoặc dán trực tiếp link repo GitHub này vào mục **Sources / GitHub Releases** của `atvloadly` để tự động cập nhật & gia hạn mỗi 7 ngày.
           files: PlexFlix-AppleTV.ipa

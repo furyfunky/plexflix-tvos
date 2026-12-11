@@ -1976,9 +1976,7 @@ struct RemoveContinueResponse: Codable {
 // MARK: - Unified UserDefaults Keys (Shared across SettingsView & PlayerViewModel)
 
 enum PFPrefsKey {
-    static let playerEngine = "plexflix_tvos_player_engine_v1"
-    static let displayMode = "plexflix_tvos_display_mode_v1"
-    static let videoQuality = "plexflix_tvos_video_quality_v2"
+    static let displayMode = "plexflix_tvos_display_mode_v2"
     static let seekBackSec = "plexflix_tvos_seek_back_sec_v1"
     static let seekFwdSec = "plexflix_tvos_seek_fwd_sec_v1"
     static let subStyle = "plexflix_tvos_sub_style_v1"
@@ -1986,42 +1984,20 @@ enum PFPrefsKey {
     static let skipIntroAuto = "plexflix_tvos_skip_intro_auto_v1"
     static let preferredSubLang = "plexflix_tvos_preferred_sub_lang_v1"
     static let preferredAudioLang = "plexflix_tvos_preferred_audio_lang_v1"
-    static let mpvAudioOffsetSec = "plexflix_tvos_mpv_audio_offset_sec_v1"
-    static let appleAudioOffsetSec = "plexflix_tvos_apple_audio_offset_sec_v1"
+    static let audioOffsetSec = "plexflix_tvos_audio_offset_sec_v2"
 }
 
 // MARK: - Player Preferences & Modes
 
-enum PlaybackEngineChoice: String, CaseIterable, Identifiable {
-    case appleNative = "apple_native"
-    case mpv = "mpv"
-
-    var id: String { rawValue }
-
-    var shortLabel: String {
-        switch self {
-        case .appleNative: return "Apple Native"
-        case .mpv: return "MPV"
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .appleNative: return "Apple Native (Chuẩn Infuse) — Tự động khớp tiếng OS, Atmos, HDR/DoVi, phụ đề SRT/PGS/VobSub"
-        case .mpv: return "MPV — Đa định dạng (AV1/VP9, 60fps nội suy, shader upscale)"
-        }
-    }
-}
-
 struct AppleHLSSessionResponse: Decodable {
     let ok: Bool
-    let fallbackMpv: Bool?
     let reason: String?
     let sessionId: String?
     let playlistUrl: String?
     let startSec: Double?
     let subTimeBase: String?
     let videoCodec: String?
+    let videoCopied: Bool?
     let audioCodec: String?
     let audioCopied: Bool?
     let audioChannels: Int?
@@ -2030,12 +2006,12 @@ struct AppleHLSSessionResponse: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case ok, reason
-        case fallbackMpv = "fallback_mpv"
         case sessionId = "session_id"
         case playlistUrl = "playlist_url"
         case startSec = "start_sec"
         case subTimeBase = "sub_time_base"
         case videoCodec = "video_codec"
+        case videoCopied = "video_copied"
         case audioCodec = "audio_codec"
         case audioCopied = "audio_copied"
         case audioChannels = "audio_channels"
@@ -2075,50 +2051,23 @@ struct BitmapSubtitleResponse: Decodable {
     }
 }
 
-enum VideoQualityProfile: String, CaseIterable, Identifiable {
-    case infuseSmooth = "infuse_smooth"
-    case cinema4K = "cinema_4k"
-    case standard = "standard"
-
-    var id: String { rawValue }
-
-    var shortLabel: String {
-        switch self {
-        case .infuseSmooth: return "⚡ Chuẩn Infuse"
-        case .cinema4K: return "✨ Rạp phim"
-        case .standard: return "Tiêu chuẩn"
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .infuseSmooth: return "Chuẩn Infuse — Luồng 4K siêu mượt 0 rớt khung (như Infuse) + Upscale nét cho 1080p"
-        case .cinema4K: return "Rạp phim — Upscale ewa_lanczossharp + Khử bệt cho 1080p (tự tối ưu nhẹ trên 4K)"
-        case .standard: return "Tiêu chuẩn — Nhẹ GPU tối đa, mát máy cho mọi nguồn phim"
-        }
-    }
-}
-
 enum PlaybackDisplayMode: String, CaseIterable, Identifiable {
-    case lock60Hz = "lock_60hz"
     case autoMatch = "auto_match"
-    case smooth60fps = "smooth_60fps"
+    case lock60Hz = "lock_60hz"
 
     var id: String { rawValue }
 
     var shortLabel: String {
         switch self {
-        case .lock60Hz: return "60Hz"
         case .autoMatch: return "Auto Hz"
-        case .smooth60fps: return "⚡ 60fps"
+        case .lock60Hz: return "60Hz"
         }
     }
 
     var title: String {
         switch self {
-        case .lock60Hz: return "60Hz Mượt — 4K HDR nhịp khung 60Hz ổn định (không chớp HDMI)"
-        case .autoMatch: return "Auto Hz (Chuẩn Infuse) — Tự đổi 24Hz / 50Hz (25fps) / 60Hz & HDR10 theo TV"
-        case .smooth60fps: return "⚡ 60fps Nội Suy — Nội suy 60fps qua máy chủ VAAPI"
+        case .autoMatch: return "Auto Hz (Chuẩn Infuse) — Tự khớp 24Hz / 25Hz / 60Hz & HDR/Dolby Vision theo TV & Soundbar"
+        case .lock60Hz: return "60Hz Mượt — Giữ cố định 60Hz (không chớp màn hình HDMI khi mở phim)"
         }
     }
 }

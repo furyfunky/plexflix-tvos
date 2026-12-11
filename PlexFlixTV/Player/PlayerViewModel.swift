@@ -19,7 +19,6 @@ struct ResolvedAudioOption: Identifiable, Hashable {
     let id: String
     let versionIndex: Int
     let ordinal: Int
-    let mpvTrackId: Int?
     let plexStream: AudioStreamInfo?
     let label: String
     let detailBadge: String
@@ -31,8 +30,7 @@ struct ResolvedAudioOption: Identifiable, Hashable {
 }
 
 struct ResolvedSubtitleOption: Identifiable, Hashable {
-    let id: String // stable key: "ext:<plexId>" | "emb:<plexId>" | "mpv:<id>"
-    let mpvTrackId: Int
+    let id: String // stable key: "ext:<plexId>" | "emb:<plexId>"
     let plexStream: SubtitleStreamInfo?
     let label: String
     let badge: String
@@ -75,7 +73,7 @@ private struct EffectiveTrackPrefs {
 // MARK: - Player ViewModel (3-Layer Cinema OSD, Dual-Mode Seek, Track Memory, Plex Sync)
 
 @MainActor
-final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePlayerDelegate {
+final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
 
     // MARK: - Presets
 
@@ -123,16 +121,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
     @Published var playbackInfo: PlaybackInfo
     @Published var activeVersionIndex: Int = 0
-    @Published var preferredEngine: PlaybackEngineChoice = .appleNative
-    @Published var activeEngine: PlaybackEngineChoice = .appleNative
-    @Published var didFallbackToMPVForCurrentFile: Bool = false
     @Published var activeSubtitleText: String? = nil
     @Published var activeBitmapSubtitle: ActiveBitmapSubtitle? = nil
-    @Published var displayMode: PlaybackDisplayMode = .lock60Hz
-    @Published var videoQualityProfile: VideoQualityProfile = .infuseSmooth
-    @Published var useProxyFallback: Bool = false
-    @Published var useCompatRemuxFallback: Bool = false
-    @Published var remuxStartOffsetSec: Double = 0.0
+    @Published var displayMode: PlaybackDisplayMode = .autoMatch
 
     @Published var isPlaying: Bool = true
     @Published var isBuffering: Bool = false
@@ -159,7 +150,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     @Published var scrubChapterTitle: String? = nil
 
     // Tracks
-    @Published var mpvTracks: [MPVTrackItem] = []
     @Published var selectedAudioOrdinal: Int = 0
     @Published var selectedSubtitleKey: String = "off"
     @Published var resolvedAudioTracks: [ResolvedAudioOption] = []
@@ -169,7 +159,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     @Published var subStyle: SubtitleStylePrefs = .default
     @Published var subOffsetSec: Double = 0.0
     @Published var audioOffsetSec: Double = 0.0
-    @Published var appleAudioOffsetSec: Double = 0.0
     @Published var currentSpeed: Double = 1.0
     @Published var aspectMode: VideoAspectMode = .fit
     @Published var seekBackSec: Int = 10
@@ -180,9 +169,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     @Published var showNextEpisodeCountdown: Bool = false
     @Published var nextEpisodeCountdownSec: Int = 10
     @Published var showStats: Bool = false
-    @Published var stats: MPVPlaybackStats = MPVPlaybackStats()
+    @Published var stats: PlaybackStats = PlaybackStats()
     @Published var lastSyncLabel: String = "Đang đồng bộ Plex…"
-    @Published var activeStreamRouteLabel: String = "Direct"
+    @Published var activeStreamRouteLabel: String = "Apple Native"
 
     // MARK: - Computed Properties
 
@@ -200,11 +189,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         currentVersion?.subtitleStreams ?? []
     }
 
-    var isServerRemuxActive: Bool {
-        guard let v = currentVersion, !v.remuxUrl.isEmpty else { return false }
-        return useCompatRemuxFallback || displayMode == .smooth60fps
-    }
-
     var is4KContent: Bool {
         if detectedVideoWidth >= 2560 || detectedVideoHeight >= 1600 { return true }
         if stats.width >= 2560 || stats.height >= 1600 { return true }
@@ -217,7 +201,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     var hdrBadgeLabel: String? {
-        guard displayMode != .smooth60fps && !useCompatRemuxFallback else { return nil }
+        guard appleNativeVideoCopied else { return nil }
         guard let v = currentVersion else { return nil }
         if v.videoStreams.first?.dovi == true { return "DoVi" }
         if v.isHdr || v.videoStreams.first?.hdr == true { return "HDR" }
@@ -280,7 +264,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
     // MARK: - Private Runtime State
 
-    private weak var controller: MPVMetalViewController?
     private weak var appleController: AppleNativePlayerViewController?
     private let startFromZeroInitial: Bool
     private var hasStartedInitialLoad: Bool = false
@@ -290,14 +273,14 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     private var didUserPickSubManually: Bool = false
     private var didAutoSelectSubForCurrentFile: Bool = false
     private var pendingSubtitleKey: String? = nil
-    private var sideloadedSubs: [SubtitleStreamInfo] = []
-    private var didSideloadForCurrentFile: Bool = false
     private var trackPrefsMemory: EffectiveTrackPrefs = EffectiveTrackPrefs()
 
-    // Apple Native AVPlayer + Zero-Transcode fMP4 HLS & WebVTT/Bitmap Runtime State
+    // Apple Native AVPlayer + Pure fMP4 HLS & WebVTT/Bitmap Runtime State
     private var appleHLSSessionId: String? = nil
     private var appleHLSStartOffsetSec: Double = 0.0
     private var appleHLSIsActive: Bool = false
+    private var forceHLSForCurrentFile: Bool = false
+    private var consecutiveHLSFailures: Int = 0
     private var appleHLSBufferedEndSec: Double = 0.0
     private var appleHLSSeekableEndSec: Double = 0.0
     private var appleHLSEmbeddedSubs: [String: String] = [:]
@@ -305,7 +288,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     private var appleHLSSubTimeBaseAbsolute: Bool = true
     private var appleRawTimeSec: Double = 0.0
     private var appleNativeVideoCodecLabel: String = ""
+    private var appleNativeVideoCopied: Bool = true
     private var appleNativeAudioCodecLabel: String = ""
+    private var appleNativeAudioCopied: Bool = true
     private var appleNativeAudioChannels: Int = 0
     private var vttCues: [VTTCue] = []
     private var vttIsSessionRelative: Bool = false
@@ -318,12 +303,12 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     private var bitmapPartialWindowEndSec: Double = 0.0
     private var activeSubtitleOptionForPartialRefresh: ResolvedSubtitleOption? = nil
     private var lastPartialRefreshTargetSec: Double = -999.0
-    private var pendingEngineSwitchStartSec: Double? = nil
+    private var pendingAttachStartSec: Double? = nil
     private var pendingKeepManualAudioOrdinal: Bool = false
     private var streamGeneration: Int = 0
     private let hlsClientKey: String = APIClient.shared.deviceClientKey
 
-    // Stall Watchdog & Premature-EOF Self-Healing State (Apple Native + MPV)
+    // Stall Watchdog & Premature-EOF Self-Healing State
     private var isStartingAppleHLS: Bool = false
     private var lastMediaAdvanceDate: Date = Date()
     private var lastObservedMediaSec: Double = -1.0
@@ -433,7 +418,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         }
         loadPreferences()
         self.activeVersionIndex = Self.pickInitialVersionIndex(for: launch.info, memory: self.trackPrefsMemory)
-        self.activeEngine = computeEffectiveEngine()
         loadSubtitleOffsetForCurrentMedia()
         rebuildResolvedTrackLists()
         startTicker()
@@ -455,6 +439,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         nextEpisodeTask?.cancel()
         toastHideTask?.cancel()
         appleHLSStartTask?.cancel()
+        appleAudioOffsetRestartTask?.cancel()
         vttPollTask?.cancel()
     }
 
@@ -543,14 +528,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         return pick?.id ?? ""
     }
 
-    private func computeEffectiveEngine() -> PlaybackEngineChoice {
-        if preferredEngine == .mpv { return .mpv }
-        if isServerRemuxActive { return .mpv }
-        if didFallbackToMPVForCurrentFile { return .mpv }
-        if !isAppleNativeVideoCompatible(currentVersion) { return .mpv }
-        return .appleNative
-    }
-
     private func clearAppleSubtitleState() {
         vttPollTask?.cancel()
         vttPollTask = nil
@@ -592,10 +569,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
     func applePlayerDidAttach(_ controller: AppleNativePlayerViewController) {
         self.appleController = controller
-        guard !isStoppedOrExited, activeEngine == .appleNative else { return }
-        if let pendingStart = pendingEngineSwitchStartSec {
+        guard !isStoppedOrExited else { return }
+        if let pendingStart = pendingAttachStartSec {
             let keepAudio = pendingKeepManualAudioOrdinal
-            pendingEngineSwitchStartSec = nil
+            pendingAttachStartSec = nil
             pendingKeepManualAudioOrdinal = false
             hasStartedInitialLoad = true
             startStream(startSeconds: pendingStart, keepManualAudioOrdinal: keepAudio)
@@ -611,18 +588,19 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         if lastObservedMediaSec < 0 || abs(absolute - lastObservedMediaSec) > 0.05 {
             lastObservedMediaSec = absolute
             lastMediaAdvanceDate = Date()
-            if (stallRecoveryStage > 0 || prematureEOFRestarts > 0),
+            if (stallRecoveryStage > 0 || prematureEOFRestarts > 0 || consecutiveHLSFailures > 0),
                recoveryAnchorSec >= 0,
                (absolute - recoveryAnchorSec) >= 4.0 {
                 stallRecoveryStage = 0
                 prematureEOFRestarts = 0
+                consecutiveHLSFailures = 0
                 recoveryAnchorSec = -1.0
             }
         }
     }
 
     func applePlayerDidUpdateTime(_ rawSeconds: Double, bufferedEndSec: Double, seekableEndSec: Double) {
-        guard !isStoppedOrExited, activeEngine == .appleNative else { return }
+        guard !isStoppedOrExited else { return }
         appleRawTimeSec = rawSeconds
         appleHLSBufferedEndSec = bufferedEndSec
         appleHLSSeekableEndSec = seekableEndSec
@@ -648,28 +626,31 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     func applePlayerDidUpdateDuration(_ seconds: Double) {
-        guard !isStoppedOrExited, activeEngine == .appleNative else { return }
+        guard !isStoppedOrExited else { return }
         let metaDur = Double(playbackInfo.durationMs) / 1000.0
         let eff = appleHLSIsActive ? (appleHLSStartOffsetSec + seconds) : seconds
         durationSec = max(eff, metaDur, 1.0)
     }
 
     func applePlayerDidChangePlayState(_ isPlayingNow: Bool) {
-        guard !isStoppedOrExited, activeEngine == .appleNative else { return }
+        guard !isStoppedOrExited else { return }
         handlePlayStateChanged(isPaused: !isPlayingNow)
     }
 
     func applePlayerDidChangeBuffering(_ buffering: Bool) {
-        guard !isStoppedOrExited, activeEngine == .appleNative else { return }
+        guard !isStoppedOrExited else { return }
         scheduleBufferingState(buffering)
     }
 
     func applePlayerDidBecomeReady(width: Int, height: Int, fps: Double) {
-        guard !isStoppedOrExited, activeEngine == .appleNative else { return }
+        guard !isStoppedOrExited else { return }
         bufferingDelayTask?.cancel()
         isBuffering = false
         errorMessage = nil
         lastMediaAdvanceDate = Date()
+        if recoveryAnchorSec < 0 {
+            recoveryAnchorSec = currentTimeSec
+        }
 
         if width > 0 { detectedVideoWidth = width }
         if height > 0 { detectedVideoHeight = height }
@@ -691,7 +672,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     func applePlayerDidStall() {
-        guard !isStoppedOrExited, activeEngine == .appleNative, isPlaying else { return }
+        guard !isStoppedOrExited, isPlaying else { return }
         let now = Date()
         if now.timeIntervalSince(lastStallNudgeDate) >= 4.0 {
             lastStallNudgeDate = now
@@ -700,7 +681,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     func applePlayerDidReachEOF() {
-        guard !isStoppedOrExited, activeEngine == .appleNative else { return }
+        guard !isStoppedOrExited else { return }
         // Guard against premature upstream truncation on remote HLS remuxes: seamlessly continue instead of ending early!
         if appleHLSIsActive && durationSec > 60.0 && currentTimeSec < (durationSec - 25.0) && prematureEOFRestarts < 2 {
             prematureEOFRestarts += 1
@@ -720,70 +701,40 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     func applePlayerDidFail(message: String) {
-        guard !isStoppedOrExited, activeEngine == .appleNative else { return }
+        guard !isStoppedOrExited else { return }
         bufferingDelayTask?.cancel()
         isBuffering = false
+        let failedOnDirectMP4 = !appleHLSIsActive
         stopCurrentAppleHLSSession()
 
-        didFallbackToMPVForCurrentFile = true
-        stallRecoveryStage = 0
-        prematureEOFRestarts = 0
-        recoveryAnchorSec = -1.0
-        lastMediaAdvanceDate = Date()
-        pendingSubtitleKey = selectedSubtitleKey
-        showPlayerToast("Đang chuyển sang MPV cho nguồn này…")
-        startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
-    }
-
-    // MARK: - MPVPlayerDelegate
-
-    func mpvDidAttachController(_ controller: MPVMetalViewController) {
-        self.controller = controller
-        guard !isStoppedOrExited, activeEngine == .mpv else { return }
-        if let pendingStart = pendingEngineSwitchStartSec {
-            let keepAudio = pendingKeepManualAudioOrdinal
-            pendingEngineSwitchStartSec = nil
-            pendingKeepManualAudioOrdinal = false
-            hasStartedInitialLoad = true
-            startStream(startSeconds: pendingStart, keepManualAudioOrdinal: keepAudio)
+        // Step 1: If direct MP4 proxy failed, transparently remux through Apple HLS fMP4!
+        if failedOnDirectMP4 && !forceHLSForCurrentFile {
+            forceHLSForCurrentFile = true
+            recoveryAnchorSec = currentTimeSec
+            lastMediaAdvanceDate = Date()
+            pendingSubtitleKey = selectedSubtitleKey
+            showPlayerToast("Đang chuẩn hoá luồng phát…")
+            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
             return
         }
-        guard !hasStartedInitialLoad else { return }
-        hasStartedInitialLoad = true
-        let initialStart = startFromZeroInitial ? 0.0 : max(0.0, Double(playbackInfo.viewOffsetMs) / 1000.0)
-        startStream(startSeconds: initialStart)
-    }
 
-    func mpvDidUpdateTime(_ seconds: Double) {
-        guard !isStoppedOrExited, activeEngine == .mpv else { return }
-        let absolute = max(0.0, isServerRemuxActive ? (remuxStartOffsetSec + seconds) : seconds)
-        noteMediaClockAdvanced(to: absolute)
-        if let committed = lastCommittedSeekSec {
-            let elapsed = Date().timeIntervalSince(lastCommittedSeekDate)
-            if abs(absolute - committed) <= 3.0 {
-                lastCommittedSeekSec = nil
-                currentTimeSec = absolute
-            } else if elapsed < 1.5 {
-                // Ignore stale pre-seek time-pos callbacks while mpv seeks to the target frame
-                return
-            } else {
-                lastCommittedSeekSec = nil
-                currentTimeSec = absolute
-            }
-        } else {
-            currentTimeSec = absolute
+        // Step 2: Single clean automatic retry from exact current position on transient WAN hiccup
+        if consecutiveHLSFailures < 1 {
+            consecutiveHLSFailures += 1
+            recoveryAnchorSec = currentTimeSec
+            lastMediaAdvanceDate = Date()
+            pendingSubtitleKey = selectedSubtitleKey
+            showPlayerToast("Luồng bị gián đoạn — đang kết nối lại…")
+            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
+            return
         }
-    }
 
-    func mpvDidUpdateDuration(_ seconds: Double) {
-        guard !isStoppedOrExited, activeEngine == .mpv else { return }
-        let metaDur = Double(playbackInfo.durationMs) / 1000.0
-        durationSec = max(seconds, metaDur, 1.0)
-    }
-
-    func mpvDidChangePause(_ isPaused: Bool) {
-        guard !isStoppedOrExited, activeEngine == .mpv else { return }
-        handlePlayStateChanged(isPaused: isPaused)
+        // Step 3: Surface friendly recovery overlay with Retry / Source switcher
+        let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
+        let rk = playbackInfo.ratingKey
+        Task { await APIClient.shared.logClientEvent(event: "apple_play_failed", detail: "\(message) | \(diag)", sessionId: "", ratingKey: rk) }
+        errorMessage = "Không thể phát nguồn video này (\(message)). Hãy bấm Thử lại hoặc đổi nguồn trong Tuỳ chọn."
+        showTopBanner = true
     }
 
     private func handlePlayStateChanged(isPaused: Bool) {
@@ -804,7 +755,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
             showTopBanner = true
             showScrubStrip = true
-            pushSubtitleStyleToMPV()
             reportDualProgress(state: "paused", force: true)
         } else {
             isPausedScrubbing = false
@@ -819,15 +769,9 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             } else {
                 scheduleControlMenuAutoHide()
             }
-            pushSubtitleStyleToMPV()
             reportDualProgress(state: "playing", force: true)
         }
         refreshIdleTimer()
-    }
-
-    func mpvDidChangeBuffering(_ buffering: Bool) {
-        guard !isStoppedOrExited, activeEngine == .mpv else { return }
-        scheduleBufferingState(buffering)
     }
 
     private func scheduleBufferingState(_ buffering: Bool) {
@@ -846,105 +790,11 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         }
     }
 
-    func mpvDidLoadFile() {
-        guard !isStoppedOrExited, activeEngine == .mpv else { return }
-        bufferingDelayTask?.cancel()
-        isBuffering = false
-        errorMessage = nil
-        lastMediaAdvanceDate = Date()
-
-        // Apply cinema subtitle style, delay, audio sync, speed, aspect ratio, quality profile (4K Fast Path aware), and display criteria
-        pushSubtitleStyleToMPV()
-        controller?.setSubtitleDelay(isServerRemuxActive ? 0.0 : subOffsetSec)
-        controller?.setAudioDelay(audioOffsetSec)
-        controller?.setSpeed(currentSpeed)
-        controller?.setAspectMode(aspectMode)
-        controller?.applyVideoQualityProfile(videoQualityProfile, is4K: is4KContent)
-        controller?.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
-
-        // Sideload external text subtitles (and all text subs in server-remux/smooth60 mode)
-        if !didSideloadForCurrentFile {
-            didSideloadForCurrentFile = true
-            sideloadExternalSubtitles()
-        }
-
-        // Pre-warm scrub thumbnails (cur / cur+30 / cur+60)
-        if !didPrewarmThumbs {
-            didPrewarmThumbs = true
-            prewarmScrubThumbs()
-        }
-    }
-
-    func mpvDidReconfigVideo(width: Int, height: Int, fps: Double) {
-        guard !isStoppedOrExited, activeEngine == .mpv else { return }
-        let prev4K = is4KContent
-        let prevFps = sourceFPS
-        if width > 0 { detectedVideoWidth = width }
-        if height > 0 { detectedVideoHeight = height }
-        if fps >= 15.0 { detectedVideoFPS = fps }
-
-        if is4KContent != prev4K || detectedVideoWidth >= 2560 || detectedVideoHeight >= 1600 {
-            controller?.applyVideoQualityProfile(videoQualityProfile, is4K: is4KContent)
-        }
-        if abs(sourceFPS - prevFps) > 0.25 {
-            controller?.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
-        }
-    }
-
-    func mpvDidUpdateTracks(_ tracks: [MPVTrackItem]) {
-        guard !isStoppedOrExited, activeEngine == .mpv else { return }
-        mpvTracks = tracks
-        rebuildResolvedTrackLists()
-        maybeAutoSelectAudio()
-        maybeAutoSelectSubtitle()
-    }
-
-    func mpvDidReachEOF() {
-        guard !isStoppedOrExited, activeEngine == .mpv else { return }
-        bufferingDelayTask?.cancel()
-        isBuffering = false
-        isPlaying = false
-        reportDualProgress(state: "stopped", timeOverrideSec: durationSec, force: true)
-        maybeStartNextEpisodeCountdown()
-    }
-
-    func mpvDidFail(message: String) {
-        guard !isStoppedOrExited, activeEngine == .mpv else { return }
-        bufferingDelayTask?.cancel()
-        isBuffering = false
-
-        let resumePos = currentTimeSec
-        let version = currentVersion
-
-        // Cascade Step 1: Primary (Direct/Proxy) -> Alternate (Proxy/Direct)
-        if !useProxyFallback && !useCompatRemuxFallback,
-           let v = version, !v.proxyUrl.isEmpty, !v.directUrl.isEmpty {
-            useProxyFallback = true
-            pendingSubtitleKey = selectedSubtitleKey
-            showPlayerToast("Đang chuyển sang đường truyền dự phòng…")
-            startStream(startSeconds: resumePos)
-            return
-        }
-
-        // Cascade Step 2: Fallback to 1080p H.264 compat remux stream
-        if !useCompatRemuxFallback, let v = version, !v.remuxUrl.isEmpty {
-            useCompatRemuxFallback = true
-            pendingSubtitleKey = selectedSubtitleKey
-            showPlayerToast("Đang chuyển luồng tương thích 1080p H.264…")
-            startStream(startSeconds: resumePos)
-            return
-        }
-
-        // Cascade Step 3: Surface friendly error with recovery actions
-        errorMessage = "Không thể phát nguồn video này (\(message)). Hãy thử lại hoặc đổi nguồn trong Tuỳ chọn."
-        showTopBanner = true
-    }
-
-    // MARK: - Stream Startup & Dual-Engine Routing
+    // MARK: - Unified Single-Engine Stream Startup
 
     func retryCurrentStream() {
         errorMessage = nil
-        didFallbackToMPVForCurrentFile = false
+        consecutiveHLSFailures = 0
         stallRecoveryStage = 0
         prematureEOFRestarts = 0
         recoveryAnchorSec = -1.0
@@ -964,32 +814,12 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         cancelSeekTasks()
         clearAppleSubtitleState()
 
-        let targetEngine = computeEffectiveEngine()
-        if targetEngine != activeEngine {
-            if activeEngine == .appleNative {
-                stopCurrentAppleHLSSession()
-                appleController?.shutdown()
-                appleController = nil
-            } else {
-                controller?.shutdown()
-                controller = nil
-            }
-            pendingEngineSwitchStartSec = max(0.0, startSeconds)
-            pendingKeepManualAudioOrdinal = keepManualAudioOrdinal
-            activeEngine = targetEngine
-            rebuildResolvedTrackLists()
-            return
-        }
-
         errorMessage = nil
-        didSideloadForCurrentFile = false
         didAutoSelectSubForCurrentFile = false
         if !keepManualAudioOrdinal {
             didUserPickAudioManually = false
         }
         didUserPickSubManually = false
-        sideloadedSubs = []
-        mpvTracks = []
         detectedVideoWidth = 0
         detectedVideoHeight = 0
         detectedVideoFPS = 0.0
@@ -1008,241 +838,173 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             prewarmScrubThumbs()
         }
 
-        if activeEngine == .appleNative {
-            guard let appleController else {
-                pendingEngineSwitchStartSec = max(0.0, startSeconds)
-                pendingKeepManualAudioOrdinal = keepManualAudioOrdinal
-                return
-            }
-
-            stopCurrentAppleHLSSession()
-
-            if !keepManualAudioOrdinal {
-                selectedAudioOrdinal = resolvePreferredAudioOrdinal()
-            } else if !audioStreams.isEmpty {
-                selectedAudioOrdinal = max(0, min(selectedAudioOrdinal, audioStreams.count - 1))
-            }
-
-            let containerLow = version.container.lowercased()
-            let isNativeContainer = ["mp4", "m4v", "mov"].contains(containerLow)
-            let chosenAudioCodec = (selectedAudioOrdinal < audioStreams.count
-                ? audioStreams[selectedAudioOrdinal].codec
-                : version.audioCodec).lowercased()
-            let isNativeAudioCopy = ["aac", "ac3", "ac-3", "eac3", "ec-3", "alac"].contains(chosenAudioCodec)
-            let hasEmbeddedSubs = version.subtitleStreams.contains { !$0.external }
-            let canPlayDirectProxyMP4 = isNativeContainer
-                && isNativeAudioCopy
-                && audioStreams.count <= 1
-                && !hasEmbeddedSubs
-                && abs(appleAudioOffsetSec) < 0.001
-                && !version.proxyUrl.isEmpty
-
-            hideOverlaysForCleanStart()
-            flashTopBanner(durationSec: 2.5)
-            appleController.setSpeed(currentSpeed)
-            appleController.setAspectMode(aspectMode)
-            appleController.setMatchContentEnabled(displayMode != .lock60Hz)
-
-            if canPlayDirectProxyMP4, let proxyURL = APIClient.shared.resolveURL(version.proxyUrl) {
-                appleHLSIsActive = false
-                appleHLSStartOffsetSec = 0.0
-                appleHLSEmbeddedSubs = [:]
-                appleHLSEmbeddedBitmapSubs = [:]
-                appleHLSSubTimeBaseAbsolute = true
-                appleRawTimeSec = max(0.0, startSeconds)
-                appleNativeVideoCodecLabel = version.videoCodec
-                appleNativeAudioCodecLabel = chosenAudioCodec.isEmpty ? version.audioCodec : chosenAudioCodec
-                appleNativeAudioChannels = (selectedAudioOrdinal < audioStreams.count
-                    ? audioStreams[selectedAudioOrdinal].channels
-                    : version.audioChannels)
-                activeStreamRouteLabel = "Apple Native"
-                rebuildResolvedTrackLists()
-                maybeAutoSelectAppleNativeSubtitle()
-                appleController.loadURL(proxyURL, startSeconds: max(0.0, startSeconds), headers: [:], isHLS: false)
-                return
-            }
-
-            // Zero-Transcode fMP4 HLS Remux for MKV / Multi-Audio / HDR10 / DoVi / Dolby Atmos
-            appleHLSIsActive = true
-            appleHLSStartOffsetSec = max(0.0, startSeconds)
-            appleHLSBufferedEndSec = 0.0
-            appleHLSSeekableEndSec = 0.0
-            appleHLSEmbeddedSubs = [:]
-            appleHLSEmbeddedBitmapSubs = [:]
-            appleHLSSubTimeBaseAbsolute = true
-            appleRawTimeSec = 0.0
-            activeStreamRouteLabel = "Apple Native"
-            scheduleBufferingState(true)
-
-            let sid = playbackInfo.serverId
-            let rk = playbackInfo.ratingKey
-            let partId = version.partId
-            let audioOrd = selectedAudioOrdinal
-            let clientKey = hlsClientKey
-            let requestedStart = max(0.0, startSeconds)
-            let preferredSubId = preferredSubStreamIdForAppleHLS(for: version)
-            let reqAudioOffsetMs = Int((appleAudioOffsetSec * 1000.0).rounded())
-            isStartingAppleHLS = true
-
-            appleHLSStartTask = Task { [weak self] in
-                do {
-                    let res = try await APIClient.shared.startAppleHLS(
-                        serverId: sid,
-                        ratingKey: rk,
-                        partId: partId,
-                        start: requestedStart,
-                        audioOrdinal: audioOrd,
-                        clientKey: clientKey,
-                        subStreamId: preferredSubId,
-                        audioOffsetMs: reqAudioOffsetMs
-                    )
-                    guard let self else {
-                        if let createdSid = res.sessionId, !createdSid.isEmpty {
-                            await APIClient.shared.stopAppleHLS(sessionId: createdSid)
-                        }
-                        return
-                    }
-                    if self.streamGeneration == gen {
-                        self.isStartingAppleHLS = false
-                    }
-                    guard !Task.isCancelled, !self.isStoppedOrExited, self.streamGeneration == gen, self.activeEngine == .appleNative else {
-                        if let createdSid = res.sessionId, !createdSid.isEmpty {
-                            await APIClient.shared.stopAppleHLS(sessionId: createdSid)
-                        }
-                        return
-                    }
-
-                    if res.ok,
-                       res.fallbackMpv != true,
-                       let relPlaylist = res.playlistUrl,
-                       let playlistURL = APIClient.shared.resolveURL(relPlaylist),
-                       let activeController = self.appleController {
-                        let actualStart = res.startSec ?? requestedStart
-                        let gopBackShift = requestedStart - actualStart
-                        let inSessionFineSeek = (gopBackShift > 1.2 && gopBackShift <= 15.0) ? gopBackShift : 0.0
-                        self.appleHLSSessionId = res.sessionId
-                        self.appleHLSStartOffsetSec = actualStart
-                        self.currentTimeSec = actualStart + inSessionFineSeek
-                        self.lastMediaAdvanceDate = Date()
-                        self.lastObservedMediaSec = -1.0
-                        if inSessionFineSeek > 0.0 {
-                            self.lastCommittedSeekSec = requestedStart
-                            self.lastCommittedSeekDate = Date()
-                        } else {
-                            self.lastCommittedSeekSec = nil
-                        }
-                        self.appleHLSSubTimeBaseAbsolute = (res.subTimeBase == "absolute")
-                        self.appleHLSEmbeddedSubs = res.embeddedSubs ?? [:]
-                        self.appleHLSEmbeddedBitmapSubs = res.embeddedBitmapSubs ?? [:]
-                        self.appleNativeVideoCodecLabel = res.videoCodec ?? version.videoCodec
-                        self.appleNativeAudioCodecLabel = res.audioCodec ?? version.audioCodec
-                        self.appleNativeAudioChannels = res.audioChannels ?? version.audioChannels
-                        self.activeStreamRouteLabel = (res.audioCopied == false) ? "Apple Native (5.1)" : "Apple Native"
-                        self.rebuildResolvedTrackLists()
-                        self.maybeAutoSelectAppleNativeSubtitle()
-                        activeController.loadURL(
-                            playlistURL,
-                            startSeconds: 0.0,
-                            headers: [:],
-                            isHLS: true,
-                            initialInSessionSeekSec: inSessionFineSeek
-                        )
-                    } else {
-                        self.didFallbackToMPVForCurrentFile = true
-                        self.pendingSubtitleKey = self.selectedSubtitleKey
-                        self.showPlayerToast("Đang chuyển sang MPV cho nguồn này…")
-                        self.startStream(startSeconds: requestedStart, keepManualAudioOrdinal: keepManualAudioOrdinal)
-                    }
-                } catch {
-                    guard let self else { return }
-                    if self.streamGeneration == gen {
-                        self.isStartingAppleHLS = false
-                    }
-                    guard !Task.isCancelled, !self.isStoppedOrExited, self.streamGeneration == gen, self.activeEngine == .appleNative else {
-                        return
-                    }
-                    self.didFallbackToMPVForCurrentFile = true
-                    self.pendingSubtitleKey = self.selectedSubtitleKey
-                    self.showPlayerToast("Đang chuyển sang MPV cho nguồn này…")
-                    self.startStream(startSeconds: requestedStart, keepManualAudioOrdinal: keepManualAudioOrdinal)
-                }
-            }
-            return
-        }
-
-        // Secondary Engine: libmpv (AV1/VP9, PGS image subtitles, VAAPI 60fps, or user selection)
-        guard let controller else {
-            pendingEngineSwitchStartSec = max(0.0, startSeconds)
+        guard let appleController else {
+            pendingAttachStartSec = max(0.0, startSeconds)
             pendingKeepManualAudioOrdinal = keepManualAudioOrdinal
             return
         }
 
-        // Apply saved audio ordinal hint BEFORE building server-remux URL so ffmpeg muxes the right track!
-        if isServerRemuxActive && !keepManualAudioOrdinal {
+        stopCurrentAppleHLSSession()
+
+        if !keepManualAudioOrdinal {
             selectedAudioOrdinal = resolvePreferredAudioOrdinal()
+        } else if !audioStreams.isEmpty {
+            selectedAudioOrdinal = max(0, min(selectedAudioOrdinal, audioStreams.count - 1))
         }
 
-        let isCompatRemux = useCompatRemuxFallback && !version.remuxUrl.isEmpty
-        let isSmooth60 = !isCompatRemux && displayMode == .smooth60fps && !version.remuxUrl.isEmpty
-        let isServerRemux = isCompatRemux || isSmooth60
-        remuxStartOffsetSec = isServerRemux ? max(0.0, startSeconds) : 0.0
+        let containerLow = version.container.lowercased()
+        let isNativeContainer = ["mp4", "m4v", "mov"].contains(containerLow)
+        let isNativeVideo = isAppleNativeVideoCompatible(version)
+        let chosenAudioCodec = (selectedAudioOrdinal < audioStreams.count
+            ? audioStreams[selectedAudioOrdinal].codec
+            : version.audioCodec).lowercased()
+        let isNativeAudioCopy = ["aac", "ac3", "ac-3", "eac3", "ec-3", "alac"].contains(chosenAudioCodec)
+        let hasEmbeddedSubs = version.subtitleStreams.contains { !$0.external }
+        let canPlayDirectProxyMP4 = !forceHLSForCurrentFile
+            && isNativeContainer
+            && isNativeVideo
+            && isNativeAudioCopy
+            && audioStreams.count <= 1
+            && !hasEmbeddedSubs
+            && abs(audioOffsetSec) < 0.001
+            && !version.proxyUrl.isEmpty
 
-        let direct = version.directUrl
-        let isLanDirect = direct.contains("://192.168.")
-            || direct.contains("://10.")
-            || direct.contains("://127.")
-            || direct.contains("://192-168-")
-            || direct.contains("://10-")
-        let isRemoteServer = !direct.isEmpty && !isLanDirect
-        let preferResilientProxy = isRemoteServer && !version.proxyUrl.isEmpty
+        hideOverlaysForCleanStart()
+        flashTopBanner(durationSec: 2.5)
+        appleController.setSpeed(currentSpeed)
+        appleController.setAspectMode(aspectMode)
+        appleController.setMatchContentEnabled(displayMode != .lock60Hz)
 
-        let targetURL: URL?
-        if isCompatRemux {
-            activeStreamRouteLabel = "Compat 1080p"
-            targetURL = APIClient.shared.resolveURL(
-                "\(version.remuxUrl)?start=\(Int(remuxStartOffsetSec))&audio_ordinal=\(selectedAudioOrdinal)&compat=1"
-            )
-        } else if isSmooth60 {
-            activeStreamRouteLabel = "VAAPI 60fps"
-            targetURL = APIClient.shared.resolveURL(
-                "\(version.remuxUrl)?smooth60=1&start=\(Int(remuxStartOffsetSec))&audio_ordinal=\(selectedAudioOrdinal)"
-            )
-        } else if preferResilientProxy && !useProxyFallback {
-            activeStreamRouteLabel = "MPV · Proxy LAN"
-            targetURL = APIClient.shared.resolveURL(version.proxyUrl)
-        } else if !preferResilientProxy && !useProxyFallback && !direct.isEmpty {
-            activeStreamRouteLabel = "MPV · Direct LAN"
-            targetURL = URL(string: direct)
-        } else if preferResilientProxy && useProxyFallback && !direct.isEmpty {
-            activeStreamRouteLabel = "MPV · Direct"
-            targetURL = URL(string: direct)
-        } else {
-            activeStreamRouteLabel = "MPV · Proxy"
-            targetURL = APIClient.shared.resolveURL(version.proxyUrl)
-        }
-
-        guard let streamURL = targetURL else {
-            errorMessage = "Địa chỉ luồng phát không hợp lệ."
+        if canPlayDirectProxyMP4, let proxyURL = APIClient.shared.resolveURL(version.proxyUrl) {
+            appleHLSIsActive = false
+            appleHLSStartOffsetSec = 0.0
+            appleHLSEmbeddedSubs = [:]
+            appleHLSEmbeddedBitmapSubs = [:]
+            appleHLSSubTimeBaseAbsolute = true
+            appleRawTimeSec = max(0.0, startSeconds)
+            appleNativeVideoCodecLabel = version.videoCodec
+            appleNativeVideoCopied = true
+            appleNativeAudioCodecLabel = chosenAudioCodec.isEmpty ? version.audioCodec : chosenAudioCodec
+            appleNativeAudioCopied = true
+            appleNativeAudioChannels = (selectedAudioOrdinal < audioStreams.count
+                ? audioStreams[selectedAudioOrdinal].channels
+                : version.audioChannels)
+            activeStreamRouteLabel = "Direct MP4"
+            rebuildResolvedTrackLists()
+            maybeAutoSelectAppleNativeSubtitle()
+            appleController.loadURL(proxyURL, startSeconds: max(0.0, startSeconds), headers: [:], isHLS: false)
             return
         }
 
-        // Clean cinema start: NEVER auto-open control menu; show subtle top banner for 2.5s
-        hideOverlaysForCleanStart()
-        flashTopBanner(durationSec: 2.5)
+        // Pure Apple fMP4 HLS (Zero-transcode for H.264/HEVC/HDR10/DoVi/Atmos; VAAPI H.264 auto-transcode for AV1/VP9)
+        appleHLSIsActive = true
+        appleHLSStartOffsetSec = max(0.0, startSeconds)
+        appleHLSBufferedEndSec = 0.0
+        appleHLSSeekableEndSec = 0.0
+        appleHLSEmbeddedSubs = [:]
+        appleHLSEmbeddedBitmapSubs = [:]
+        appleHLSSubTimeBaseAbsolute = true
+        appleRawTimeSec = 0.0
+        appleNativeVideoCopied = true
+        appleNativeAudioCopied = true
+        activeStreamRouteLabel = "Apple Native"
+        scheduleBufferingState(true)
 
-        controller.applyVideoQualityProfile(videoQualityProfile, is4K: is4KContent)
-        controller.applyDisplayCriteria(mode: displayMode, fps: sourceFPS, isHDR: isHDRContent)
-        controller.applySubtitleStyle(subStyle, hudLiftPct: currentSubtitleHudLiftPct)
-        controller.setAudioDelay(audioOffsetSec)
-        controller.setSpeed(currentSpeed)
-        controller.setAspectMode(aspectMode)
+        let sid = playbackInfo.serverId
+        let rk = playbackInfo.ratingKey
+        let partId = version.partId
+        let audioOrd = selectedAudioOrdinal
+        let clientKey = hlsClientKey
+        let requestedStart = max(0.0, startSeconds)
+        let preferredSubId = preferredSubStreamIdForAppleHLS(for: version)
+        let reqAudioOffsetMs = Int((audioOffsetSec * 1000.0).rounded())
+        isStartingAppleHLS = true
 
-        let mpvStartSec = isServerRemux ? 0.0 : max(0.0, startSeconds)
-        var extraHeaders: [String] = []
-        if let token = playbackInfo.plexSync?.token, !token.isEmpty {
-            extraHeaders.append("X-Plex-Token: \(token)")
+        appleHLSStartTask = Task { [weak self] in
+            do {
+                let res = try await APIClient.shared.startAppleHLS(
+                    serverId: sid,
+                    ratingKey: rk,
+                    partId: partId,
+                    start: requestedStart,
+                    audioOrdinal: audioOrd,
+                    clientKey: clientKey,
+                    subStreamId: preferredSubId,
+                    audioOffsetMs: reqAudioOffsetMs
+                )
+                guard let self else {
+                    if let createdSid = res.sessionId, !createdSid.isEmpty {
+                        await APIClient.shared.stopAppleHLS(sessionId: createdSid)
+                    }
+                    return
+                }
+                if self.streamGeneration == gen {
+                    self.isStartingAppleHLS = false
+                }
+                guard !Task.isCancelled, !self.isStoppedOrExited, self.streamGeneration == gen else {
+                    if let createdSid = res.sessionId, !createdSid.isEmpty {
+                        await APIClient.shared.stopAppleHLS(sessionId: createdSid)
+                    }
+                    return
+                }
+
+                if res.ok,
+                   let relPlaylist = res.playlistUrl,
+                   let playlistURL = APIClient.shared.resolveURL(relPlaylist),
+                   let activeController = self.appleController {
+                    let actualStart = res.startSec ?? requestedStart
+                    let gopBackShift = requestedStart - actualStart
+                    let inSessionFineSeek = (gopBackShift > 1.2 && gopBackShift <= 15.0) ? gopBackShift : 0.0
+                    self.appleHLSSessionId = res.sessionId
+                    self.appleHLSStartOffsetSec = actualStart
+                    self.currentTimeSec = actualStart + inSessionFineSeek
+                    self.lastMediaAdvanceDate = Date()
+                    self.lastObservedMediaSec = -1.0
+                    if inSessionFineSeek > 0.0 {
+                        self.lastCommittedSeekSec = requestedStart
+                        self.lastCommittedSeekDate = Date()
+                    } else {
+                        self.lastCommittedSeekSec = nil
+                    }
+                    self.appleHLSSubTimeBaseAbsolute = (res.subTimeBase == "absolute")
+                    self.appleHLSEmbeddedSubs = res.embeddedSubs ?? [:]
+                    self.appleHLSEmbeddedBitmapSubs = res.embeddedBitmapSubs ?? [:]
+                    self.appleNativeVideoCodecLabel = res.videoCodec ?? version.videoCodec
+                    self.appleNativeVideoCopied = res.videoCopied ?? true
+                    self.appleNativeAudioCodecLabel = res.audioCodec ?? version.audioCodec
+                    self.appleNativeAudioCopied = res.audioCopied ?? true
+                    self.appleNativeAudioChannels = res.audioChannels ?? version.audioChannels
+                    if !self.appleNativeVideoCopied {
+                        self.activeStreamRouteLabel = "VAAPI H.264"
+                    } else if !self.appleNativeAudioCopied {
+                        self.activeStreamRouteLabel = "Apple Native (5.1)"
+                    } else {
+                        self.activeStreamRouteLabel = "Apple Native"
+                    }
+                    self.rebuildResolvedTrackLists()
+                    self.maybeAutoSelectAppleNativeSubtitle()
+                    activeController.loadURL(
+                        playlistURL,
+                        startSeconds: 0.0,
+                        headers: [:],
+                        isHLS: true,
+                        initialInSessionSeekSec: inSessionFineSeek
+                    )
+                } else {
+                    let reason = res.reason ?? "Không thể khởi tạo luồng phát"
+                    self.applePlayerDidFail(message: reason)
+                }
+            } catch {
+                guard let self else { return }
+                if self.streamGeneration == gen {
+                    self.isStartingAppleHLS = false
+                }
+                guard !Task.isCancelled, !self.isStoppedOrExited, self.streamGeneration == gen else {
+                    return
+                }
+                self.applePlayerDidFail(message: error.localizedDescription)
+            }
         }
-        controller.loadURL(streamURL, startSeconds: mpvStartSec, headers: extraHeaders)
     }
 
     // MARK: - 3-Layer Cinema OSD Actions
@@ -1258,7 +1020,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         isPausedScrubbing = false
         showNextEpisodeCountdown = false
         nextEpisodeTask?.cancel()
-        pushSubtitleStyleToMPV()
     }
 
     func flashTopBanner(durationSec: Double = 2.5) {
@@ -1284,7 +1045,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         showTopBanner = true
         showScrubStrip = true
         showControlMenu = true
-        pushSubtitleStyleToMPV()
         scheduleControlMenuAutoHide()
     }
 
@@ -1304,7 +1064,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 showScrubStrip = false
             }
         }
-        pushSubtitleStyleToMPV()
     }
 
     func scheduleControlMenuAutoHide() {
@@ -1322,12 +1081,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     func openSheet(_ sheet: PlayerActiveSheet) {
         controlMenuHideTask?.cancel()
         activeSheet = sheet
-        pushSubtitleStyleToMPV()
     }
 
     func closeActiveSheet() {
         activeSheet = nil
-        pushSubtitleStyleToMPV()
         if showControlMenu {
             scheduleControlMenuAutoHide()
         }
@@ -1345,11 +1102,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         if isQuickSeeking {
             commitQuickSeekNow()
         }
-        if activeEngine == .appleNative {
-            appleController?.togglePause()
-        } else {
-            controller?.togglePause()
-        }
+        appleController?.togglePause()
     }
 
     private func triggerPlayPulse() {
@@ -1453,7 +1206,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             scrubTargetSec = min(dur, max(0.0, basePos))
             isPausedScrubbing = true
             showScrubStrip = true
-            pushSubtitleStyleToMPV()
         }
         scrubPanAnchorSec = scrubTargetSec
         updateScrubDeltaText()
@@ -1545,7 +1297,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             scrubTargetSec = min(dur, max(0.0, basePos))
             isPausedScrubbing = true
             showScrubStrip = true
-            pushSubtitleStyleToMPV()
         }
 
         scrubTargetSec = min(dur, max(0.0, scrubTargetSec + Double(direction) * stepSec))
@@ -1586,11 +1337,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         scrubThumbRefining = false
         guard isPausedScrubbing else {
             if andResume {
-                if activeEngine == .appleNative {
-                    appleController?.play()
-                } else {
-                    controller?.play()
-                }
+                appleController?.play()
             }
             return
         }
@@ -1603,11 +1350,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         let restarted = commitSeek(to: target, exact: true)
 
         if andResume && !restarted {
-            if activeEngine == .appleNative {
-                appleController?.play()
-            } else {
-                controller?.play()
-            }
+            appleController?.play()
         }
     }
 
@@ -1621,33 +1364,23 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         currentTimeSec = clamped
 
         var didRestart = false
-        if activeEngine == .appleNative {
-            if !appleHLSIsActive {
-                appleRawTimeSec = clamped
-                appleController?.seek(to: clamped, exact: exact)
+        if !appleHLSIsActive {
+            appleRawTimeSec = clamped
+            appleController?.seek(to: clamped, exact: exact)
+            updateActiveVTTSubtitle()
+        } else {
+            let rel = clamped - appleHLSStartOffsetSec
+            if rel >= 0.0 && rel <= max(0.0, appleHLSSeekableEndSec - 2.0) {
+                // Instant in-session seek inside already-remuxed HLS window!
+                appleRawTimeSec = rel
+                appleController?.seek(to: rel, exact: exact)
                 updateActiveVTTSubtitle()
             } else {
-                let rel = clamped - appleHLSStartOffsetSec
-                if rel >= 0.0 && rel <= max(0.0, appleHLSSeekableEndSec - 2.0) {
-                    // Instant in-session seek inside already-remuxed HLS window!
-                    appleRawTimeSec = rel
-                    appleController?.seek(to: rel, exact: exact)
-                    updateActiveVTTSubtitle()
-                } else {
-                    // Outside current HLS window -> smoothly restart zero-transcode HLS at exact target
-                    pendingSubtitleKey = selectedSubtitleKey
-                    startStream(startSeconds: clamped, keepManualAudioOrdinal: true)
-                    didRestart = true
-                }
+                // Outside current HLS window -> smoothly restart fMP4 HLS at exact target
+                pendingSubtitleKey = selectedSubtitleKey
+                startStream(startSeconds: clamped, keepManualAudioOrdinal: true)
+                didRestart = true
             }
-        } else if isServerRemuxActive {
-            pendingSubtitleKey = selectedSubtitleKey
-            startStream(startSeconds: clamped, keepManualAudioOrdinal: true)
-            didRestart = true
-        } else if exact {
-            controller?.seekExact(to: clamped)
-        } else {
-            controller?.seek(to: clamped)
         }
         reportDualProgress(state: isPlaying ? "playing" : "paused", timeOverrideSec: clamped, force: true)
         return didRestart
@@ -2058,121 +1791,28 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         }
     }
 
-    // MARK: - External Subtitles Sideloading & Smart Track Resolution
-
-    private func sideloadExternalSubtitles() {
-        guard let controller, let version = currentVersion else { return }
-        let remuxActive = isServerRemuxActive
-        var added: [SubtitleStreamInfo] = []
-
-        for s in version.subtitleStreams {
-            guard !s.imageBased, !s.vttUrl.isEmpty else { continue }
-            guard s.external || remuxActive else { continue }
-
-            let relURL: String
-            if remuxActive {
-                let startSecInt = Int(remuxStartOffsetSec)
-                let vttOffsetMs = Int(((-remuxStartOffsetSec) + subOffsetSec) * 1000.0)
-                relURL = "\(s.vttUrl)?start=\(startSecInt)&offset_ms=\(vttOffsetMs)"
-            } else {
-                relURL = s.vttUrl
-            }
-
-            guard let resolved = APIClient.shared.resolveURL(relURL) else { continue }
-            let lang = !s.languageCode.isEmpty ? s.languageCode : (s.languageTag ?? "und")
-            controller.addExternalSubtitle(url: resolved, title: s.cleanLabel, lang: lang, select: false)
-            added.append(s)
-        }
-        sideloadedSubs = added
-    }
+    // MARK: - Smart Track Resolution (Audio + Text/Bitmap Subtitles)
 
     private func rebuildResolvedTrackLists() {
         // 1. Audio Tracks (Current version + unique tracks from alternate media_versions such as .ThuyetMinh.VI!)
         let plexAudios = audioStreams
-        let mpvAudios = mpvTracks.filter { $0.type == "audio" }
-        var options: [ResolvedAudioOption] = []
-
-        if activeEngine == .appleNative || (isServerRemuxActive && plexAudios.count > 1) {
-            options = plexAudios.enumerated().map { idx, stream in
-                let codec = stream.codec.uppercased()
-                let ch = stream.channelLabel
-                let badge = [codec, ch].filter { !$0.isEmpty }.joined(separator: " · ")
-                return ResolvedAudioOption(
-                    id: "native_a:\(activeVersionIndex):\(idx)",
-                    versionIndex: activeVersionIndex,
-                    ordinal: idx,
-                    mpvTrackId: nil,
-                    plexStream: stream,
-                    label: stream.cleanLabel,
-                    detailBadge: badge,
-                    langCode: !stream.languageCode.isEmpty ? stream.languageCode : stream.language,
-                    codec: stream.codec,
-                    isVietnameseDub: stream.isVietnameseDub,
-                    requiresVersionSwitch: false,
-                    isSelected: idx == selectedAudioOrdinal
-                )
-            }
-        } else if !mpvAudios.isEmpty {
-            for (idx, tr) in mpvAudios.enumerated() {
-                let plexA = idx < plexAudios.count ? plexAudios[idx] : nil
-                let label: String
-                if let plexA {
-                    label = plexA.cleanLabel
-                } else if !tr.title.isEmpty {
-                    label = tr.title
-                } else if !tr.lang.isEmpty {
-                    label = "\(tr.lang.uppercased()) (\(tr.codec.uppercased()))"
-                } else {
-                    label = "Âm thanh #\(idx + 1)"
-                }
-                let codecStr = !(plexA?.codec.isEmpty ?? true) ? (plexA?.codec ?? "") : tr.codec
-                let chStr = plexA?.channelLabel ?? ""
-                let badge = [codecStr.uppercased(), chStr].filter { !$0.isEmpty }.joined(separator: " · ")
-                let lang = !(plexA?.languageCode.isEmpty ?? true)
-                    ? (plexA?.languageCode ?? "")
-                    : (!(plexA?.language.isEmpty ?? true) ? (plexA?.language ?? "") : tr.lang)
-                let isViDub = plexA?.isVietnameseDub
-                    ?? (Self.isVietnamese(langCode: lang, lang: lang, title: tr.title, displayTitle: label)
-                        || Self.isDubHint(Self.normalizeAscii(label)))
-
-                if tr.isSelected {
-                    selectedAudioOrdinal = idx
-                }
-                options.append(
-                    ResolvedAudioOption(
-                        id: "mpv_a:\(activeVersionIndex):\(tr.id)",
-                        versionIndex: activeVersionIndex,
-                        ordinal: idx,
-                        mpvTrackId: tr.id,
-                        plexStream: plexA,
-                        label: label,
-                        detailBadge: badge,
-                        langCode: lang,
-                        codec: codecStr,
-                        isVietnameseDub: isViDub,
-                        requiresVersionSwitch: false,
-                        isSelected: tr.isSelected
-                    )
-                )
-            }
-        } else {
-            options = plexAudios.enumerated().map { idx, stream in
-                let badge = [stream.codec.uppercased(), stream.channelLabel].filter { !$0.isEmpty }.joined(separator: " · ")
-                return ResolvedAudioOption(
-                    id: "meta_a:\(activeVersionIndex):\(idx)",
-                    versionIndex: activeVersionIndex,
-                    ordinal: idx,
-                    mpvTrackId: idx + 1,
-                    plexStream: stream,
-                    label: stream.cleanLabel,
-                    detailBadge: badge,
-                    langCode: !stream.languageCode.isEmpty ? stream.languageCode : stream.language,
-                    codec: stream.codec,
-                    isVietnameseDub: stream.isVietnameseDub,
-                    requiresVersionSwitch: false,
-                    isSelected: idx == selectedAudioOrdinal
-                )
-            }
+        var options: [ResolvedAudioOption] = plexAudios.enumerated().map { idx, stream in
+            let codec = stream.codec.uppercased()
+            let ch = stream.channelLabel
+            let badge = [codec, ch].filter { !$0.isEmpty }.joined(separator: " · ")
+            return ResolvedAudioOption(
+                id: "native_a:\(activeVersionIndex):\(idx)",
+                versionIndex: activeVersionIndex,
+                ordinal: idx,
+                plexStream: stream,
+                label: stream.cleanLabel,
+                detailBadge: badge,
+                langCode: !stream.languageCode.isEmpty ? stream.languageCode : stream.language,
+                codec: stream.codec,
+                isVietnameseDub: stream.isVietnameseDub,
+                requiresVersionSwitch: false,
+                isSelected: idx == selectedAudioOrdinal
+            )
         }
 
         // Surface unique audio tracks from OTHER media_versions (e.g. merged .ThuyetMinh.VI.mkv on NAS!)
@@ -2194,7 +1834,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                                 id: "altver:\(vIdx):0",
                                 versionIndex: vIdx,
                                 ordinal: 0,
-                                mpvTrackId: nil,
                                 plexStream: nil,
                                 label: "Tiếng Việt (Thuyết minh)",
                                 detailBadge: badge,
@@ -2228,7 +1867,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                             id: "altver:\(vIdx):\(aIdx)",
                             versionIndex: vIdx,
                             ordinal: aIdx,
-                            mpvTrackId: nil,
                             plexStream: stream,
                             label: stream.cleanLabel,
                             detailBadge: badge,
@@ -2251,119 +1889,37 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
         resolvedAudioTracks = options
 
-        // 2. Subtitle Tracks
-        if activeEngine == .appleNative {
-            var subOptions: [ResolvedSubtitleOption] = []
-            for (idx, s) in subtitleStreams.enumerated() {
-                let stableKey = s.external ? "ext:\(s.id)" : "emb:\(s.id)"
-                let langCode = !s.languageCode.isEmpty ? s.languageCode : (s.languageTag ?? "")
-                let isVi = Self.isVietnamese(langCode: langCode, lang: s.language, title: s.title, displayTitle: s.displayTitle)
-                let isEn = Self.isEnglish(langCode: langCode, lang: s.language, title: s.title, displayTitle: s.displayTitle)
-                let isForced = s.forced || Self.hasForcedKeyword(s.title, s.displayTitle)
-
-                var badgeParts: [String] = []
-                let codecUp = s.codec.uppercased()
-                if !codecUp.isEmpty { badgeParts.append(codecUp) }
-                if s.external { badgeParts.append("Rời") }
-                if isForced { badgeParts.append("Forced") }
-
-                subOptions.append(
-                    ResolvedSubtitleOption(
-                        id: stableKey,
-                        mpvTrackId: idx + 1,
-                        plexStream: s,
-                        label: s.cleanLabel,
-                        badge: badgeParts.joined(separator: " · "),
-                        langCode: langCode,
-                        isExternal: s.external,
-                        isForced: isForced,
-                        isVietnamese: isVi,
-                        isEnglish: isEn,
-                        isSelected: stableKey == selectedSubtitleKey
-                    )
-                )
-            }
-            resolvedSubtitleTracks = subOptions
-            return
-        }
-
-        let mpvSubs = mpvTracks.filter { $0.type == "sub" }
-        let embeddedPlexSubs = subtitleStreams.filter { !$0.external }
-        var extCursor = 0
-        var embCursor = 0
+        // 2. Subtitle Tracks (External SRT/VTT/ASS + Embedded Text + Embedded PGS/VobSub Bitmap)
         var subOptions: [ResolvedSubtitleOption] = []
-        var activeSubKey = "off"
-
-        for (idx, tr) in mpvSubs.enumerated() {
-            let matchedPlex: SubtitleStreamInfo?
-            let stableKey: String
-
-            if tr.isExternal {
-                let byTitle = sideloadedSubs.first(where: { $0.cleanLabel == tr.title })
-                let byOrder = extCursor < sideloadedSubs.count ? sideloadedSubs[extCursor] : nil
-                extCursor += 1
-                matchedPlex = byTitle ?? byOrder
-                stableKey = matchedPlex.map { "ext:\($0.id)" } ?? "mpv:\(tr.id)"
-            } else {
-                let curOrd = embCursor
-                embCursor += 1
-                let byEmbOrd = embeddedPlexSubs.first(where: { $0.embeddedSubOrdinal == curOrd })
-                let byIndex = curOrd < embeddedPlexSubs.count ? embeddedPlexSubs[curOrd] : nil
-                matchedPlex = byEmbOrd ?? byIndex
-                stableKey = matchedPlex.map { "emb:\($0.id)" } ?? "mpv:\(tr.id)"
-            }
-
-            let langCode = !(matchedPlex?.languageCode.isEmpty ?? true)
-                ? (matchedPlex?.languageCode ?? "")
-                : (!(matchedPlex?.languageTag?.isEmpty ?? true) ? (matchedPlex?.languageTag ?? "") : tr.lang)
-            let langName = matchedPlex?.language ?? ""
-            let title = !(matchedPlex?.title.isEmpty ?? true) ? (matchedPlex?.title ?? "") : tr.title
-            let displayTitle = matchedPlex?.displayTitle ?? ""
-
-            let isVi = Self.isVietnamese(langCode: langCode, lang: langName, title: title, displayTitle: displayTitle)
-            let isEn = Self.isEnglish(langCode: langCode, lang: langName, title: title, displayTitle: displayTitle)
-            let isForced = tr.isForced || (matchedPlex?.forced == true) || Self.hasForcedKeyword(title, displayTitle)
-
-            let label: String
-            if let matchedPlex {
-                label = matchedPlex.cleanLabel
-            } else if !tr.title.isEmpty {
-                label = tr.title
-            } else if !tr.lang.isEmpty {
-                label = "Phụ đề (\(tr.lang.uppercased()))"
-            } else {
-                label = "Phụ đề #\(idx + 1)"
-            }
+        for s in subtitleStreams {
+            let stableKey = s.external ? "ext:\(s.id)" : "emb:\(s.id)"
+            let langCode = !s.languageCode.isEmpty ? s.languageCode : (s.languageTag ?? "")
+            let isVi = Self.isVietnamese(langCode: langCode, lang: s.language, title: s.title, displayTitle: s.displayTitle)
+            let isEn = Self.isEnglish(langCode: langCode, lang: s.language, title: s.title, displayTitle: s.displayTitle)
+            let isForced = s.forced || Self.hasForcedKeyword(s.title, s.displayTitle)
 
             var badgeParts: [String] = []
-            let codecUp = (!(matchedPlex?.codec.isEmpty ?? true) ? (matchedPlex?.codec ?? "") : tr.codec).uppercased()
+            let codecUp = s.codec.uppercased()
             if !codecUp.isEmpty { badgeParts.append(codecUp) }
-            if tr.isExternal { badgeParts.append("Rời") }
+            if s.external { badgeParts.append("Rời") }
             if isForced { badgeParts.append("Forced") }
-
-            if tr.isSelected {
-                activeSubKey = stableKey
-            }
 
             subOptions.append(
                 ResolvedSubtitleOption(
                     id: stableKey,
-                    mpvTrackId: tr.id,
-                    plexStream: matchedPlex,
-                    label: label,
+                    plexStream: s,
+                    label: s.cleanLabel,
                     badge: badgeParts.joined(separator: " · "),
                     langCode: langCode,
-                    isExternal: tr.isExternal,
+                    isExternal: s.external,
                     isForced: isForced,
                     isVietnamese: isVi,
                     isEnglish: isEn,
-                    isSelected: tr.isSelected
+                    isSelected: stableKey == selectedSubtitleKey
                 )
             )
         }
-
         resolvedSubtitleTracks = subOptions
-        selectedSubtitleKey = activeSubKey
     }
 
     private func resolvePreferredAudioOrdinal() -> Int {
@@ -2402,7 +1958,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     private func updateActiveVTTSubtitle() {
-        guard activeEngine == .appleNative else { return }
         guard selectedSubtitleKey != "off" else {
             if activeSubtitleText != nil { activeSubtitleText = nil }
             if activeBitmapSubtitle != nil { activeBitmapSubtitle = nil }
@@ -2460,8 +2015,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     private func maybeExtendPartialSubtitleWindow() {
-        guard activeEngine == .appleNative,
-              let opt = activeSubtitleOptionForPartialRefresh,
+        guard let opt = activeSubtitleOptionForPartialRefresh,
               opt.id == selectedSubtitleKey,
               vttPollTask == nil else { return }
         let cur = currentTimeSec
@@ -2509,7 +2063,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     private func maybeAutoSelectAppleNativeSubtitle() {
-        guard activeEngine == .appleNative, !didUserPickSubManually, !didAutoSelectSubForCurrentFile else { return }
+        guard !didUserPickSubManually, !didAutoSelectSubForCurrentFile else { return }
         didAutoSelectSubForCurrentFile = true
 
         guard !resolvedSubtitleTracks.isEmpty else {
@@ -2623,7 +2177,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 guard let self,
                       !Task.isCancelled,
                       !self.isStoppedOrExited,
-                      self.activeEngine == .appleNative,
                       self.streamGeneration == expectedGen,
                       self.selectedSubtitleKey == expectedSubKey else {
                     return
@@ -2633,7 +2186,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                     let (vttText, isComplete, isPartial, windowEndSec) = try await APIClient.shared.fetchSubtitleVTT(pathOrURL: targetPath)
                     guard !Task.isCancelled,
                           !self.isStoppedOrExited,
-                          self.activeEngine == .appleNative,
                           self.streamGeneration == expectedGen,
                           self.selectedSubtitleKey == expectedSubKey else {
                         return
@@ -2720,7 +2272,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 guard let self,
                       !Task.isCancelled,
                       !self.isStoppedOrExited,
-                      self.activeEngine == .appleNative,
                       self.streamGeneration == expectedGen,
                       self.selectedSubtitleKey == expectedSubKey else {
                     return
@@ -2733,7 +2284,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                     )
                     guard !Task.isCancelled,
                           !self.isStoppedOrExited,
-                          self.activeEngine == .appleNative,
                           self.streamGeneration == expectedGen,
                           self.selectedSubtitleKey == expectedSubKey else {
                         return
@@ -2874,148 +2424,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         return bestScore >= 25 ? bestOrd : nil
     }
 
-    private func maybeAutoSelectAudio() {
-        let currentTracks = resolvedAudioTracks.filter { !$0.requiresVersionSwitch }
-        guard !didUserPickAudioManually, !isServerRemuxActive, !currentTracks.isEmpty else { return }
-        let prefs = trackPrefsMemory
-        let wantLang = Self.normalizeAscii(prefs.audioLang)
-        let wantHint = Self.normalizeAscii(prefs.audioTitleHint)
-        let wantCodec = Self.normalizeAscii(prefs.audioCodec)
-        let wantOrd = prefs.audioOrdinal
-
-        if !wantLang.isEmpty || !wantHint.isEmpty || !wantCodec.isEmpty || wantOrd >= 0 {
-            let wantDub = Self.isDubHint(wantHint) || Self.canonicalLang2(wantLang) == "vi"
-            var best: ResolvedAudioOption?
-            var bestScore = 0
-
-            for opt in currentTracks {
-                let aLang = Self.normalizeAscii(opt.langCode)
-                let aTitle = Self.normalizeAscii(opt.plexStream?.displayTitle.isEmpty == false ? (opt.plexStream?.displayTitle ?? "") : opt.label)
-                let aCodec = Self.normalizeAscii(opt.codec)
-                let aIsDub = opt.isVietnameseDub || Self.isDubHint(aTitle)
-
-                var sc = 0
-                if !wantHint.isEmpty && aTitle == wantHint { sc += 100 }
-                if wantDub && aIsDub { sc += 70 }
-                if !wantDub && !wantHint.isEmpty && !aIsDub { sc += 15 }
-                if !wantLang.isEmpty && !aLang.isEmpty {
-                    if aLang == wantLang || Self.canonicalLang2(aLang) == Self.canonicalLang2(wantLang) {
-                        sc += 40
-                    }
-                }
-                if !wantCodec.isEmpty && !aCodec.isEmpty && aCodec.contains(wantCodec) { sc += 25 }
-                if wantOrd >= 0 && opt.ordinal == wantOrd { sc += 12 }
-
-                if sc > bestScore {
-                    bestScore = sc
-                    best = opt
-                }
-            }
-
-            didUserPickAudioManually = true
-            if let best, bestScore >= 25, let mpvId = best.mpvTrackId {
-                selectedAudioOrdinal = best.ordinal
-                if !best.isSelected {
-                    controller?.setAudioTrack(id: mpvId)
-                }
-            }
-            return
-        }
-
-        // No saved per-title pref yet: honor user's preferredAudioLang setting (e.g. "vi,en,ko,zh,ja")
-        didUserPickAudioManually = true
-        let prefRaw = Self.preferredAudioLangString(for: playbackInfo)
-        let prefTokens = prefRaw
-            .split(separator: ",")
-            .map { Self.canonicalLang2(String($0)) }
-            .filter { !$0.isEmpty }
-
-        for token in prefTokens {
-            let matches = currentTracks.filter { opt in
-                let l2 = Self.canonicalLang2(opt.langCode)
-                if token == "vi" {
-                    return l2 == "vi" || opt.isVietnameseDub
-                }
-                return l2 == token
-            }
-            if let picked = (token == "vi" ? matches.first(where: { $0.isVietnameseDub }) : matches.first(where: { !$0.isVietnameseDub })) ?? matches.first,
-               let mpvId = picked.mpvTrackId {
-                selectedAudioOrdinal = picked.ordinal
-                if !picked.isSelected {
-                    controller?.setAudioTrack(id: mpvId)
-                }
-                return
-            }
-        }
-    }
-
-    private func maybeAutoSelectSubtitle() {
-        guard !didUserPickSubManually, !resolvedSubtitleTracks.isEmpty else { return }
-
-        // 1. Restore preserved selection across fallback/mode/remux reloads
-        if let wanted = pendingSubtitleKey {
-            if wanted == "off" {
-                pendingSubtitleKey = nil
-                didUserPickSubManually = true
-                selectedSubtitleKey = "off"
-                controller?.setSubtitleTrack(id: nil)
-                return
-            }
-            let wantedStreamId = wanted.contains(":") ? String(wanted.split(separator: ":").last ?? "") : ""
-            if let matched = resolvedSubtitleTracks.first(where: { $0.id == wanted })
-                ?? resolvedSubtitleTracks.first(where: { !wantedStreamId.isEmpty && $0.plexStream?.id == wantedStreamId }) {
-                pendingSubtitleKey = nil
-                didUserPickSubManually = true
-                selectedSubtitleKey = matched.id
-                if !matched.isSelected {
-                    controller?.setSubtitleTrack(id: matched.mpvTrackId)
-                }
-                return
-            }
-            // Wait if an external subtitle hasn't finished attaching yet
-            if wanted.hasPrefix("ext:") && resolvedSubtitleTracks.filter({ $0.isExternal }).count < sideloadedSubs.count {
-                return
-            }
-            pendingSubtitleKey = nil
-        }
-
-        // 2. Honor saved per-movie / per-series subtitle preference
-        let prefs = trackPrefsMemory
-        if prefs.subSet {
-            if prefs.subDisabled {
-                selectedSubtitleKey = "off"
-                controller?.setSubtitleTrack(id: nil)
-                return
-            }
-            if let bestSaved = bestSavedSubtitleOption(in: resolvedSubtitleTracks, prefs: prefs) {
-                selectedSubtitleKey = bestSaved.id
-                if !bestSaved.isSelected {
-                    controller?.setSubtitleTrack(id: bestSaved.mpvTrackId)
-                }
-                return
-            }
-        }
-
-        // 3. Smart priority: non-forced Vietnamese > forced Vietnamese > non-forced English > forced English
-        let best = smartDefaultSubtitle(in: resolvedSubtitleTracks)
-
-        let currentSel = resolvedSubtitleTracks.first(where: { $0.isSelected })
-        if let best {
-            selectedSubtitleKey = best.id
-            if currentSel?.id != best.id {
-                controller?.setSubtitleTrack(id: best.mpvTrackId)
-            }
-        } else if let currentSel, currentSel.isForced {
-            let nonForced = resolvedSubtitleTracks.filter { !$0.isForced }
-            if let picked = nonForced.first(where: { $0.isExternal })
-                ?? nonForced.first(where: { $0.plexStream?.selected == true })
-                ?? nonForced.first {
-                selectedSubtitleKey = picked.id
-                controller?.setSubtitleTrack(id: picked.mpvTrackId)
-            }
-        }
-    }
-
     // MARK: - User Track Selection + Persistence
 
     func selectAudio(_ option: ResolvedAudioOption) {
@@ -3034,9 +2442,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
            option.versionIndex < playbackInfo.mediaVersions.count {
             let savedPos = currentTimeSec
             activeVersionIndex = option.versionIndex
-            useProxyFallback = false
-            useCompatRemuxFallback = false
-            didFallbackToMPVForCurrentFile = false
+            forceHLSForCurrentFile = false
+            consecutiveHLSFailures = 0
             selectedAudioOrdinal = option.ordinal
             pendingSubtitleKey = selectedSubtitleKey
             didPrewarmThumbs = false
@@ -3067,21 +2474,11 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             "audio_ordinal": option.ordinal
         ])
 
-        if activeEngine == .appleNative {
-            if changed {
-                pendingSubtitleKey = selectedSubtitleKey
-                showPlayerToast("Đang chuyển âm thanh: \(option.label)…")
-                startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
-            } else {
-                rebuildResolvedTrackLists()
-            }
-        } else if isServerRemuxActive {
-            if changed {
-                pendingSubtitleKey = selectedSubtitleKey
-                startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
-            }
-        } else if let mpvId = option.mpvTrackId {
-            controller?.setAudioTrack(id: mpvId)
+        if changed {
+            pendingSubtitleKey = selectedSubtitleKey
+            showPlayerToast("Đang chuyển âm thanh: \(option.label)…")
+            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
+        } else {
             rebuildResolvedTrackLists()
         }
     }
@@ -3090,12 +2487,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         didUserPickSubManually = true
         pendingSubtitleKey = nil
         selectedSubtitleKey = "off"
-        if activeEngine == .appleNative {
-            clearAppleSubtitleState()
-            rebuildResolvedTrackLists()
-        } else {
-            controller?.setSubtitleTrack(id: nil)
-        }
+        clearAppleSubtitleState()
+        rebuildResolvedTrackLists()
 
         trackPrefsMemory.subSet = true
         trackPrefsMemory.subDisabled = true
@@ -3137,12 +2530,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
             "sub_forced": option.isForced
         ])
 
-        if activeEngine == .appleNative {
-            rebuildResolvedTrackLists()
-            loadAppleNativeSubtitle(for: option)
-        } else {
-            controller?.setSubtitleTrack(id: option.mpvTrackId)
-        }
+        rebuildResolvedTrackLists()
+        loadAppleNativeSubtitle(for: option)
     }
 
     private func persistTrackPrefs(_ updates: [String: Any]) {
@@ -3168,12 +2557,7 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         subStyle.scale = max(0.6, min(2.0, subStyle.scale))
         subStyle.bgOpacity = max(0.0, min(0.85, subStyle.bgOpacity))
 
-        pushSubtitleStyleToMPV()
         saveSubStyleToLocalAndServer()
-    }
-
-    func pushSubtitleStyleToMPV() {
-        controller?.applySubtitleStyle(subStyle, hudLiftPct: currentSubtitleHudLiftPct)
     }
 
     func adjustSubtitleOffset(deltaSec: Double) {
@@ -3184,28 +2568,16 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         let rounded = (max(-30.0, min(30.0, newSec)) * 10.0).rounded() / 10.0
         subOffsetSec = rounded
         saveSubtitleOffsetForCurrentMedia()
-
-        if activeEngine == .appleNative {
-            updateActiveVTTSubtitle()
-        } else if isServerRemuxActive {
-            pendingSubtitleKey = selectedSubtitleKey
-            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
-        } else {
-            controller?.setSubtitleDelay(rounded)
-        }
+        updateActiveVTTSubtitle()
     }
 
     var activeAudioOffsetSec: Double {
-        activeEngine == .appleNative ? appleAudioOffsetSec : audioOffsetSec
+        audioOffsetSec
     }
 
     var formattedAudioOffsetLabel: String {
-        let ms = Int((activeAudioOffsetSec * 1000.0).rounded())
-        if activeEngine == .appleNative {
-            if ms == 0 { return "0 ms (Tự động · Apple TV)" }
-            return ms > 0 ? "+\(ms) ms (Trễ tiếng)" : "\(ms) ms (Sớm tiếng)"
-        }
-        if ms == 0 { return "0 ms (Mặc định)" }
+        let ms = Int((audioOffsetSec * 1000.0).rounded())
+        if ms == 0 { return "0 ms (Tự động · Chuẩn Apple TV)" }
         return ms > 0 ? "+\(ms) ms (Trễ tiếng)" : "\(ms) ms (Sớm tiếng)"
     }
 
@@ -3217,98 +2589,38 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     func adjustAudioOffset(deltaSec: Double) {
-        setAudioOffset(activeAudioOffsetSec + deltaSec)
+        setAudioOffset(audioOffsetSec + deltaSec)
     }
 
     func setAudioOffset(_ newSec: Double) {
         let sanitized = Self.sanitizeAudioOffset(newSec)
-        if activeEngine == .appleNative {
-            appleAudioOffsetSec = sanitized
-            UserDefaults.standard.set(appleAudioOffsetSec, forKey: PFPrefsKey.appleAudioOffsetSec)
-            showPlayerToast("Đồng bộ tiếng (Apple Native): \(formattedAudioOffsetLabel)")
-            appleAudioOffsetRestartTask?.cancel()
-            appleAudioOffsetRestartTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 550_000_000)
-                guard let self, !Task.isCancelled, !self.isStoppedOrExited, self.activeEngine == .appleNative else { return }
-                self.pendingSubtitleKey = self.selectedSubtitleKey
-                self.startStream(startSeconds: self.currentTimeSec, keepManualAudioOrdinal: true)
-            }
-            return
-        }
         audioOffsetSec = sanitized
-        UserDefaults.standard.set(audioOffsetSec, forKey: PFPrefsKey.mpvAudioOffsetSec)
-        controller?.setAudioDelay(audioOffsetSec)
-        showPlayerToast("Đồng bộ tiếng (mặc định MPV): \(formattedAudioOffsetLabel)")
-    }
-
-    func setPlaybackEngine(_ choice: PlaybackEngineChoice) {
-        preferredEngine = choice
-        UserDefaults.standard.set(choice.rawValue, forKey: PFPrefsKey.playerEngine)
-        didFallbackToMPVForCurrentFile = false
-        stallRecoveryStage = 0
-        prematureEOFRestarts = 0
-        recoveryAnchorSec = -1.0
-        if choice == .appleNative && displayMode == .smooth60fps {
-            displayMode = .lock60Hz
-            UserDefaults.standard.set(displayMode.rawValue, forKey: Self.udDisplayModeKey)
-        }
-        let target = computeEffectiveEngine()
-        if target != activeEngine {
-            pendingSubtitleKey = selectedSubtitleKey
-            showPlayerToast("Đang chuyển sang \(choice.shortLabel)…")
-            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
-        } else if choice == .appleNative && activeEngine == .mpv {
-            showPlayerToast("Nguồn video này cần MPV (codec không hỗ trợ Apple Native)")
-        } else {
-            showPlayerToast("Động cơ phát: \(choice.shortLabel)")
+        UserDefaults.standard.set(audioOffsetSec, forKey: PFPrefsKey.audioOffsetSec)
+        showPlayerToast("Đồng bộ tiếng: \(formattedAudioOffsetLabel)")
+        appleAudioOffsetRestartTask?.cancel()
+        appleAudioOffsetRestartTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 550_000_000)
+            guard let self, !Task.isCancelled, !self.isStoppedOrExited else { return }
+            self.pendingSubtitleKey = self.selectedSubtitleKey
+            self.startStream(startSeconds: self.currentTimeSec, keepManualAudioOrdinal: true)
         }
     }
 
     func setSpeed(_ speed: Double) {
         currentSpeed = max(0.5, min(2.0, speed))
-        if activeEngine == .appleNative {
-            appleController?.setSpeed(currentSpeed)
-        } else {
-            controller?.setSpeed(currentSpeed)
-        }
+        appleController?.setSpeed(currentSpeed)
     }
 
     func setAspectMode(_ mode: VideoAspectMode) {
         aspectMode = mode
-        if activeEngine == .appleNative {
-            appleController?.setAspectMode(mode)
-        } else {
-            controller?.setAspectMode(mode)
-        }
-    }
-
-    func setVideoQualityProfile(_ profile: VideoQualityProfile) {
-        videoQualityProfile = profile
-        UserDefaults.standard.set(profile.rawValue, forKey: PFPrefsKey.videoQuality)
-        controller?.applyVideoQualityProfile(profile, is4K: is4KContent)
-        showPlayerToast("Chất lượng hình: \(profile.shortLabel)")
+        appleController?.setAspectMode(mode)
     }
 
     func setDisplayMode(_ mode: PlaybackDisplayMode) {
-        let oldWasRemux = isServerRemuxActive
-        let oldEngine = activeEngine
         displayMode = mode
-        useCompatRemuxFallback = false
         UserDefaults.standard.set(mode.rawValue, forKey: Self.udDisplayModeKey)
-
-        let newIsRemux = isServerRemuxActive
-        let targetEngine = computeEffectiveEngine()
-        if oldWasRemux != newIsRemux || oldEngine != targetEngine {
-            pendingSubtitleKey = selectedSubtitleKey
-            showPlayerToast("Đã chuyển chế độ: \(mode.shortLabel)")
-            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
-        } else if activeEngine == .appleNative {
-            appleController?.setMatchContentEnabled(mode != .lock60Hz)
-            showPlayerToast("Chế độ màn hình: \(mode.shortLabel)")
-        } else {
-            controller?.applyDisplayCriteria(mode: mode, fps: sourceFPS, isHDR: isHDRContent)
-            showPlayerToast("Chế độ màn hình: \(mode.shortLabel)")
-        }
+        appleController?.setMatchContentEnabled(mode != .lock60Hz)
+        showPlayerToast("Chế độ màn hình: \(mode.shortLabel)")
     }
 
     func setSeekIntervals(backSec: Int? = nil, fwdSec: Int? = nil) {
@@ -3336,14 +2648,17 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     }
 
     private func refreshPlaybackStats() {
-        if activeEngine == .appleNative, let appleController {
-            let vHint = !appleNativeVideoCodecLabel.isEmpty ? appleNativeVideoCodecLabel : (currentVersion?.videoCodec ?? "hevc")
-            let aHint = !appleNativeAudioCodecLabel.isEmpty ? appleNativeAudioCodecLabel : (currentVersion?.audioCodec ?? "eac3")
-            let chHint = appleNativeAudioChannels > 0 ? appleNativeAudioChannels : (currentVersion?.audioChannels ?? 2)
-            stats = appleController.queryStats(videoCodecHint: vHint, audioCodecHint: aHint, audioChannelsHint: chHint)
-        } else if let controller {
-            stats = controller.queryStats()
-        }
+        guard let appleController else { return }
+        let vHint = !appleNativeVideoCodecLabel.isEmpty ? appleNativeVideoCodecLabel : (currentVersion?.videoCodec ?? "hevc")
+        let aHint = !appleNativeAudioCodecLabel.isEmpty ? appleNativeAudioCodecLabel : (currentVersion?.audioCodec ?? "eac3")
+        let chHint = appleNativeAudioChannels > 0 ? appleNativeAudioChannels : (currentVersion?.audioChannels ?? 2)
+        stats = appleController.queryStats(
+            videoCodecHint: vHint,
+            audioCodecHint: aHint,
+            audioChannelsHint: chHint,
+            videoCopied: appleNativeVideoCopied,
+            audioCopied: appleNativeAudioCopied
+        )
     }
 
     // MARK: - Chapters, Markers, Versions, Alt Servers & Episodes
@@ -3370,9 +2685,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         guard index >= 0, index < playbackInfo.mediaVersions.count, index != activeVersionIndex else { return }
         let savedPos = currentTimeSec
         activeVersionIndex = index
-        useProxyFallback = false
-        useCompatRemuxFallback = false
-        didFallbackToMPVForCurrentFile = false
+        forceHLSForCurrentFile = false
+        consecutiveHLSFailures = 0
         selectedAudioOrdinal = 0
         pendingSubtitleKey = nil
         didPrewarmThumbs = false
@@ -3465,9 +2779,8 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
                 let previousMemory = self.trackPrefsMemory
                 self.playbackInfo = newInfo
                 self.didAutoScrobbleCurrentMedia = false
-                self.useProxyFallback = false
-                self.useCompatRemuxFallback = false
-                self.didFallbackToMPVForCurrentFile = false
+                self.forceHLSForCurrentFile = false
+                self.consecutiveHLSFailures = 0
                 self.stallRecoveryStage = 0
                 self.prematureEOFRestarts = 0
                 self.recoveryAnchorSec = -1.0
@@ -3557,7 +2870,6 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
 
         reportDualProgress(state: "stopped", timeOverrideSec: currentTimeSec, force: true)
         appleController?.shutdown()
-        controller?.shutdown()
         thumbCache.removeAllObjects()
         thumbDataByBucket.removeAll()
         cachedThumbBuckets.removeAll()
@@ -3604,42 +2916,33 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         // Stall Watchdog: detect silent mid-stream freezes and self-heal seamlessly!
         if isPlaying && !isPausedScrubbing && !isQuickSeeking && errorMessage == nil && !isStartingAppleHLS {
             let stalledSec = Date().timeIntervalSince(lastMediaAdvanceDate)
-            if activeEngine == .appleNative {
-                if stallRecoveryStage == 0 && stalledSec >= 7.0 {
-                    stallRecoveryStage = 1
-                    recoveryAnchorSec = currentTimeSec
-                    lastStallNudgeDate = Date()
-                    let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
-                    let sid = appleHLSSessionId ?? ""
-                    let rk = playbackInfo.ratingKey
-                    Task { await APIClient.shared.logClientEvent(event: "apple_stall_stage1", detail: diag, sessionId: sid, ratingKey: rk) }
-                    appleController?.recoverFromStall()
-                } else if stallRecoveryStage == 1 && stalledSec >= 14.0 {
-                    stallRecoveryStage = 2
-                    recoveryAnchorSec = currentTimeSec
-                    lastMediaAdvanceDate = Date()
-                    pendingSubtitleKey = selectedSubtitleKey
-                    let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
-                    let sid = appleHLSSessionId ?? ""
-                    let rk = playbackInfo.ratingKey
-                    Task { await APIClient.shared.logClientEvent(event: "apple_stall_stage2", detail: diag, sessionId: sid, ratingKey: rk) }
-                    showPlayerToast("Luồng bị khựng — đang tự nối lại…")
-                    startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
-                } else if stallRecoveryStage == 2 && stalledSec >= 16.0 {
-                    stallRecoveryStage = 3
-                    let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
-                    let sid = appleHLSSessionId ?? ""
-                    let rk = playbackInfo.ratingKey
-                    Task { await APIClient.shared.logClientEvent(event: "apple_stall_fallback_mpv", detail: diag, sessionId: sid, ratingKey: rk) }
-                    applePlayerDidFail(message: "Luồng phát bị đứng quá lâu")
-                }
-            } else if activeEngine == .mpv {
-                if stallRecoveryStage < 2 && stalledSec >= 22.0 {
-                    stallRecoveryStage += 1
-                    recoveryAnchorSec = currentTimeSec
-                    lastMediaAdvanceDate = Date()
-                    mpvDidFail(message: "Luồng phát bị đứng quá lâu")
-                }
+            if stallRecoveryStage == 0 && stalledSec >= 7.0 {
+                stallRecoveryStage = 1
+                recoveryAnchorSec = currentTimeSec
+                lastStallNudgeDate = Date()
+                let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
+                let sid = appleHLSSessionId ?? ""
+                let rk = playbackInfo.ratingKey
+                Task { await APIClient.shared.logClientEvent(event: "apple_stall_stage1", detail: diag, sessionId: sid, ratingKey: rk) }
+                appleController?.recoverFromStall()
+            } else if stallRecoveryStage == 1 && stalledSec >= 14.0 {
+                stallRecoveryStage = 2
+                recoveryAnchorSec = currentTimeSec
+                lastMediaAdvanceDate = Date()
+                pendingSubtitleKey = selectedSubtitleKey
+                let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
+                let sid = appleHLSSessionId ?? ""
+                let rk = playbackInfo.ratingKey
+                Task { await APIClient.shared.logClientEvent(event: "apple_stall_stage2", detail: diag, sessionId: sid, ratingKey: rk) }
+                showPlayerToast("Luồng bị khựng — đang tự nối lại…")
+                startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
+            } else if stallRecoveryStage == 2 && stalledSec >= 20.0 {
+                stallRecoveryStage = 3
+                let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
+                let sid = appleHLSSessionId ?? ""
+                let rk = playbackInfo.ratingKey
+                Task { await APIClient.shared.logClientEvent(event: "apple_stall_stage3", detail: diag, sessionId: sid, ratingKey: rk) }
+                applePlayerDidFail(message: "Luồng phát bị đứng quá lâu")
             }
         }
 
@@ -3705,19 +3008,11 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
     private func loadPreferences() {
         let ud = UserDefaults.standard
 
-        if let rawEngine = ud.string(forKey: PFPrefsKey.playerEngine),
-           let parsedEngine = PlaybackEngineChoice(rawValue: rawEngine) {
-            preferredEngine = parsedEngine
-        } else {
-            preferredEngine = .appleNative
-        }
         if let rawMode = ud.string(forKey: Self.udDisplayModeKey),
            let parsed = PlaybackDisplayMode(rawValue: rawMode) {
             displayMode = parsed
-        }
-        if let rawQuality = ud.string(forKey: PFPrefsKey.videoQuality),
-           let parsedQ = VideoQualityProfile(rawValue: rawQuality) {
-            videoQualityProfile = parsedQ
+        } else {
+            displayMode = .autoMatch
         }
 
         // Seed from server playerPrefs first, then apply local UserDefaults override if saved
@@ -3742,11 +3037,10 @@ final class PlayerViewModel: ObservableObject, MPVPlayerDelegate, AppleNativePla
         if (3...180).contains(savedBack) { seekBackSec = savedBack }
         let savedFwd = ud.integer(forKey: Self.udSeekFwdKey)
         if (3...180).contains(savedFwd) { seekFwdSec = savedFwd }
-        if ud.object(forKey: PFPrefsKey.mpvAudioOffsetSec) != nil {
-            audioOffsetSec = Self.sanitizeAudioOffset(ud.double(forKey: PFPrefsKey.mpvAudioOffsetSec))
-        }
-        if ud.object(forKey: PFPrefsKey.appleAudioOffsetSec) != nil {
-            appleAudioOffsetSec = Self.sanitizeAudioOffset(ud.double(forKey: PFPrefsKey.appleAudioOffsetSec))
+        if ud.object(forKey: PFPrefsKey.audioOffsetSec) != nil {
+            audioOffsetSec = Self.sanitizeAudioOffset(ud.double(forKey: PFPrefsKey.audioOffsetSec))
+        } else {
+            audioOffsetSec = 0.0
         }
     }
 
