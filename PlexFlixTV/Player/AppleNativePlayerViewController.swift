@@ -369,10 +369,14 @@ final class AppleNativePlayerViewController: UIViewController {
             let dm = window.avDisplayManager
             guard dm.isDisplayCriteriaMatchingEnabled,
                   !dm.isDisplayModeSwitchInProgress,
+                  dm.preferredDisplayCriteria == nil,
+                  let criteria = try? await asset.load(.preferredDisplayCriteria),
+                  !Task.isCancelled, !self.isShutDown,
+                  self.player.currentItem?.asset === asset,
                   dm.preferredDisplayCriteria == nil else {
                 return
             }
-            dm.preferredDisplayCriteria = asset.preferredDisplayCriteria
+            dm.preferredDisplayCriteria = criteria
         }
     }
 
@@ -583,7 +587,13 @@ final class AppleNativePlayerViewController: UIViewController {
     func displayAndAudioRouteSummary() -> String {
         let dm = view.window?.avDisplayManager
         let crit = dm?.preferredDisplayCriteria
-        let critStr = crit.map { String(format: "%.3fHz/r%d", $0.refreshRate, $0.videoDynamicRange) } ?? "none"
+        // AVDisplayCriteria exposes no public getters; its description carries refresh rate and range.
+        let critStr: String
+        if let crit {
+            critStr = String(String(describing: crit).filter { !$0.isWhitespace }.prefix(140))
+        } else {
+            critStr = "none"
+        }
         let switching = dm?.isDisplayModeSwitchInProgress ?? false
         let itemFps = player.currentItem?.tracks
             .compactMap { $0.assetTrack?.mediaType == .video ? $0.currentVideoFrameRate : nil }
