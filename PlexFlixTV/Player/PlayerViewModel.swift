@@ -744,6 +744,14 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         let diag = appleController?.diagnosticSummary() ?? "no_ctrl"
         let rk = playbackInfo.ratingKey
         Task { await APIClient.shared.logClientEvent(event: "apple_play_failed", detail: "\(message) | \(diag)", sessionId: "", ratingKey: rk) }
+        // The HLS session is gone: stop polling its subtitles, stop the player and tell Plex
+        // playback stopped instead of reporting "playing" every 10 s from a dead stream.
+        clearAppleSubtitleState()
+        appleController?.pause()
+        if isPlaying {
+            isPlaying = false
+            reportDualProgress(state: "stopped", force: true)
+        }
         errorMessage = "Không thể phát nguồn video này (\(message)). Hãy bấm Thử lại hoặc đổi nguồn trong Tuỳ chọn."
         showTopBanner = true
     }
@@ -2239,7 +2247,8 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
                         return
                     }
                 } catch {
-                    if !isHLSSidecar {
+                    // A deleted/expired HLS session answers 404 forever; stop instead of polling for 50 min.
+                    if !isHLSSidecar || self.appleHLSSessionId == nil {
                         self.vttPollTask = nil
                         return
                     }
@@ -2587,8 +2596,17 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
 
     var formattedAudioOffsetLabel: String {
         let ms = Int((audioOffsetSec * 1000.0).rounded())
-        if ms == 0 { return "0 ms (không bù thêm)" }
-        return ms > 0 ? "+\(ms) ms (Trễ tiếng)" : "\(ms) ms (Sớm tiếng)"
+        let fine: String
+        if ms == 0 {
+            fine = "0 ms (không bù thêm)"
+        } else {
+            fine = ms > 0 ? "+\(ms) ms (Trễ tiếng)" : "\(ms) ms (Sớm tiếng)"
+        }
+        // The server already applies the household baseline measured for this TV + soundbar.
+        if let base = playbackInfo.avSyncBaseMs, base != 0 {
+            return "Chuẩn \(base) ms · tinh chỉnh \(fine)"
+        }
+        return fine
     }
 
     private static func sanitizeAudioOffset(_ raw: Double) -> Double {

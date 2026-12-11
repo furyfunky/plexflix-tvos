@@ -1376,6 +1376,8 @@ struct PlaybackInfo: Codable, Hashable, Identifiable {
     let prevEpisode: EpisodeItem?
     let plexSync: PlexSyncInfo?
     let playerPrefs: PlayerPrefsInfo?
+    /// Household A/V baseline the server applies to every Apple HLS session (ms, negative = audio earlier).
+    let avSyncBaseMs: Int?
 
     enum CodingKeys: String, CodingKey {
         case serverId = "server_id"
@@ -1403,6 +1405,7 @@ struct PlaybackInfo: Codable, Hashable, Identifiable {
         case prevEpisode = "prev_episode"
         case plexSync = "plex_sync"
         case playerPrefs = "player_prefs"
+        case avSyncBaseMs = "av_sync_base_ms"
     }
 
     init(from decoder: Decoder) throws {
@@ -1435,6 +1438,7 @@ struct PlaybackInfo: Codable, Hashable, Identifiable {
         prevEpisode = try? c.decode(EpisodeItem.self, forKey: .prevEpisode)
         plexSync = try? c.decode(PlexSyncInfo.self, forKey: .plexSync)
         playerPrefs = try? c.decode(PlayerPrefsInfo.self, forKey: .playerPrefs)
+        avSyncBaseMs = try? c.decode(Int.self, forKey: .avSyncBaseMs)
     }
 
     var displayTitle: String {

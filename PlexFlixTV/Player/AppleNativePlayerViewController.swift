@@ -320,6 +320,9 @@ final class AppleNativePlayerViewController: UIViewController {
             // within 0.6s while Auto Hz is enabled, apply the track's exact native CMVideoFormatDescription directly!
             if self.matchContentEnabled, let fmtDesc = detectedFmtDesc {
                 self.scheduleDisplayCriteriaFallback(fps: Float(self.lastDetectedFPS), formatDescription: fmtDesc)
+            } else if self.matchContentEnabled {
+                // HLS assets expose no tracks; their criteria come from FRAME-RATE/VIDEO-RANGE in the playlist.
+                self.scheduleAssetDisplayCriteriaFallback(asset)
             }
         }
 
@@ -354,6 +357,22 @@ final class AppleNativePlayerViewController: UIViewController {
             }
             guard fps >= 15, fps <= 120 else { return }
             dm.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: fps, formatDescription: formatDescription)
+        }
+    }
+
+    private func scheduleAssetDisplayCriteriaFallback(_ asset: AVAsset) {
+        displayCriteriaFallbackTask?.cancel()
+        displayCriteriaFallbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard let self, !Task.isCancelled, !self.isShutDown, self.matchContentEnabled else { return }
+            guard let window = self.view.window, self.player.currentItem?.asset === asset else { return }
+            let dm = window.avDisplayManager
+            guard dm.isDisplayCriteriaMatchingEnabled,
+                  !dm.isDisplayModeSwitchInProgress,
+                  dm.preferredDisplayCriteria == nil else {
+                return
+            }
+            dm.preferredDisplayCriteria = asset.preferredDisplayCriteria
         }
     }
 
@@ -556,7 +575,25 @@ final class AppleNativePlayerViewController: UIViewController {
         let dm = view.window?.avDisplayManager
         let matchStr = dm.map { "match=\($0.isDisplayCriteriaMatchingEnabled) crit=\($0.preferredDisplayCriteria != nil)" } ?? "dm=nil"
         let curStr = cur.isFinite ? String(format: "%.2f", cur) : "nan"
-        return "tcs=\(tcs) wait=\(waitReason) rate=\(player.rate) raw=\(curStr) buf=\(String(format: "%.2f", buf)) seekEnd=\(String(format: "%.2f", seekEnd)) st=\(itemStatus) \(matchStr) err=\(itemErr) errLog=(\(errLogStr)) acc=(\(accStr)) dropped=\(accEvt?.numberOfDroppedVideoFrames ?? 0)"
+        return "tcs=\(tcs) wait=\(waitReason) rate=\(player.rate) raw=\(curStr) buf=\(String(format: "%.2f", buf)) seekEnd=\(String(format: "%.2f", seekEnd)) st=\(itemStatus) \(matchStr) err=\(itemErr) errLog=(\(errLogStr)) acc=(\(accStr)) dropped=\(accEvt?.numberOfDroppedVideoFrames ?? 0) \(displayAndAudioRouteSummary())"
+    }
+
+    /// What tvOS actually asked the TV for, the frame rate being decoded and the audio route.
+    /// Needed to confirm refresh-rate matching and to explain A/V latency per room.
+    func displayAndAudioRouteSummary() -> String {
+        let dm = view.window?.avDisplayManager
+        let crit = dm?.preferredDisplayCriteria
+        let critStr = crit.map { String(format: "%.3fHz/r%d", $0.refreshRate, $0.videoDynamicRange) } ?? "none"
+        let switching = dm?.isDisplayModeSwitchInProgress ?? false
+        let itemFps = player.currentItem?.tracks
+            .compactMap { $0.assetTrack?.mediaType == .video ? $0.currentVideoFrameRate : nil }
+            .first ?? 0
+        let session = AVAudioSession.sharedInstance()
+        let port = session.currentRoute.outputs.first
+        let portStr = port.map { "\($0.portType.rawValue):\($0.channels?.count ?? 0)ch" } ?? "none"
+        return String(format: "dc=%@ sw=%@ fps=%.3f outLat=%.0fms io=%.0fms route=%@ outCh=%ld sr=%.0f",
+                      critStr, switching ? "1" : "0", itemFps, session.outputLatency * 1000.0,
+                      session.ioBufferDuration * 1000.0, portStr, session.outputNumberOfChannels, session.sampleRate)
     }
 
     // MARK: - Clean Shutdown
