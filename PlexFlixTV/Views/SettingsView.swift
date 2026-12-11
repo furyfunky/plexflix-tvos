@@ -230,38 +230,6 @@ struct SettingsView: View {
                     }
                     .focusSection()
 
-                    // Chế độ màn hình Apple TV mặc định
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Chế độ màn hình Apple TV mặc định")
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundColor(PFTheme.textSecondary)
-
-                        HStack(spacing: 12) {
-                            ForEach(PlaybackDisplayMode.allCases) { mode in
-                                Button {
-                                    displayMode = mode
-                                    UserDefaults.standard.set(mode.rawValue, forKey: Self.displayModeKey)
-                                } label: {
-                                    Text(mode.shortLabel)
-                                }
-                                .buttonStyle(
-                                    CinemaChipButtonStyle(
-                                        isSelected: displayMode == mode,
-                                        activeColor: mode == .autoMatch ? PFTheme.greenSolid : PFTheme.nas,
-                                        activeTextColor: mode == .autoMatch ? .white : .black
-                                    )
-                                )
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-
-                        Text(displayMode.title)
-                            .font(.system(size: 18))
-                            .foregroundColor(PFTheme.textMuted)
-                    }
-                    .focusSection()
-
                     // Toggles
                     VStack(spacing: 14) {
                         Toggle(isOn: $autoPlayNext) {
@@ -808,12 +776,8 @@ struct SettingsView: View {
     // MARK: - Settings Data & Actions
 
     private func loadLocalDisplayMode() {
-        if let raw = UserDefaults.standard.string(forKey: Self.displayModeKey),
-           let parsed = PlaybackDisplayMode(rawValue: raw) {
-            displayMode = parsed
-        } else {
-            displayMode = .autoMatch
-        }
+        // The player always follows the content's frame rate and dynamic range now.
+        displayMode = .autoMatch
     }
 
     private func applySettings(_ s: AppSettings) {

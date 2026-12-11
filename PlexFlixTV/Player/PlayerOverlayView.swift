@@ -737,14 +737,6 @@ struct PlayerScreenView: View {
                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.white.opacity(0.35), lineWidth: 1.2))
             }
 
-            Text(vm.displayMode.shortLabel)
-                .font(.system(size: 17, weight: .bold))
-                .foregroundColor(vm.displayMode == .autoMatch ? PFTheme.green : PFTheme.textSecondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(Color.black.opacity(0.45), in: Capsule(style: .continuous))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 1))
-
             Spacer()
         }
         .padding(.top, 46)
@@ -788,7 +780,7 @@ struct PlayerScreenView: View {
             Text(modeHeader)
                 .foregroundColor(modeColor)
                 .fontWeight(.bold)
-            Text("Display: \(vm.displayMode.shortLabel) | Server: \(vm.playbackInfo.serverName) (\(container))")
+            Text("Server: \(vm.playbackInfo.serverName) (\(container))")
             Text("Video Decoder: \(hwdecStr)")
             Text(String(format: "Video: %@ · %dx%d @ %.2ffps (%@)%@", vCodec, width, height, fps, hdrText, bitrateStr))
             Text(motionLine)
@@ -1698,21 +1690,7 @@ private struct OptionsPickerOverlay: View {
         ) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 28) {
-                    // 1. Display Mode (Auto Hz Infuse-standard vs 60Hz)
-                    VStack(alignment: .leading, spacing: 12) {
-                        sectionHeader("CHẾ ĐỘ MÀN HÌNH & TẦN SỐ QUÉT", value: vm.displayMode.title)
-                        HStack(spacing: 14) {
-                            ForEach(PlaybackDisplayMode.allCases) { mode in
-                                Button(mode.shortLabel) {
-                                    vm.setDisplayMode(mode)
-                                }
-                                .buttonStyle(CinemaChipButtonStyle(isSelected: vm.displayMode == mode))
-                                .focused($focusedOption, equals: "mode:\(mode.rawValue)")
-                            }
-                        }
-                    }
-
-                    // 2. Seek Intervals (Rewind / Fast-Forward)
+                    // Seek Intervals (Rewind / Fast-Forward). Refresh rate always follows the content (FRAME-RATE).
                     VStack(alignment: .leading, spacing: 12) {
                         sectionHeader("BƯỚC TUA NHANH KHI ĐANG PHÁT", value: "Lùi -\(vm.seekBackSec)s · Tới +\(vm.seekFwdSec)s")
                         HStack(spacing: 12) {
@@ -1725,6 +1703,7 @@ private struct OptionsPickerOverlay: View {
                                     vm.setSeekIntervals(backSec: sec)
                                 }
                                 .buttonStyle(CinemaChipButtonStyle(isSelected: vm.seekBackSec == sec))
+                                .focused($focusedOption, equals: "back:\(sec)")
                             }
                         }
                         HStack(spacing: 12) {
@@ -1892,7 +1871,7 @@ private struct OptionsPickerOverlay: View {
         }
         .onAppear {
             DispatchQueue.main.async {
-                focusedOption = "mode:\(vm.displayMode.rawValue)"
+                focusedOption = "back:\(vm.seekBackSec)"
             }
         }
     }

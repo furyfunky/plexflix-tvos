@@ -3050,12 +3050,9 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
     private func loadPreferences() {
         let ud = UserDefaults.standard
 
-        if let rawMode = ud.string(forKey: Self.udDisplayModeKey),
-           let parsed = PlaybackDisplayMode(rawValue: rawMode) {
-            displayMode = parsed
-        } else {
-            displayMode = .autoMatch
-        }
+        // Refresh-rate matching is always on: the server publishes FRAME-RATE and the TV's own
+        // motion smoothing works best on the native 24/25/30 Hz signal. The old 60 Hz lock is gone.
+        displayMode = .autoMatch
 
         // Seed from server playerPrefs first, then apply local UserDefaults override if saved
         var style = SubtitleStylePrefs.default
