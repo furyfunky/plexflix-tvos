@@ -113,15 +113,10 @@ final class AppleNativePlayerViewController: UIViewController {
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [])
+            try session.setCategory(.playback, mode: .moviePlayback, options: [])
             try session.setActive(true)
         } catch {
-            do {
-                try session.setCategory(.playback, mode: .moviePlayback, options: [])
-                try session.setActive(true)
-            } catch {
-                // Non-fatal
-            }
+            // Non-fatal
         }
     }
 
@@ -520,7 +515,7 @@ final class AppleNativePlayerViewController: UIViewController {
             s.droppedFrames = max(0, log.numberOfDroppedVideoFrames)
         }
         s.is4KFastPath = (lastDetectedWidth >= 2560 || lastDetectedHeight >= 1600)
-        s.audioDriver = "CoreAudio Long-Form"
+        s.audioDriver = "AVFoundation Native"
         s.matchFrameRateEnabled = view.window?.avDisplayManager.isDisplayCriteriaMatchingEnabled ?? false
         s.displayCriteriaActive = (view.window?.avDisplayManager.preferredDisplayCriteria != nil) || (matchContentEnabled && s.matchFrameRateEnabled)
         s.videoCopied = videoCopied

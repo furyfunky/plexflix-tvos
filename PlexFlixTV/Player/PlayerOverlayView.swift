@@ -788,7 +788,7 @@ struct PlayerScreenView: View {
             : "VAAPI H.264 fMP4 (Tương thích phổ quát)"
         let qualityLine = "Pipeline: \(pipelineDesc)"
         let outChLabel = vm.stats.outputAudioChannels >= 8 ? "7.1" : (vm.stats.outputAudioChannels >= 6 ? "5.1" : "\(max(2, vm.stats.outputAudioChannels))ch")
-        let aoLabel = vm.stats.audioDriver.isEmpty ? "CoreAudio Long-Form" : vm.stats.audioDriver
+        let aoLabel = vm.stats.audioDriver.isEmpty ? "AVFoundation Native" : vm.stats.audioDriver
         let syncLine = String(format: "Audio: %@ · %dch · %@ → %@ [%@] · Offset: %@ · OutLat: %.0fms", aCodec, aCh, aSr, outChLabel, aoLabel, vm.formattedAudioOffsetLabel, vm.stats.outputLatencyMs)
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -1777,7 +1777,7 @@ private struct OptionsPickerOverlay: View {
                                 Button("+100ms") { vm.adjustAudioOffset(deltaSec: 0.100) }
                                     .buttonStyle(CinemaChipButtonStyle(isSelected: false))
                             }
-                            Text("Đã chuẩn hóa 0ms fMP4 (không sidx/elst) + Match Frame Rate & CoreAudio Long-Form (chuẩn Infuse). Chỉ cần chỉnh nếu bản phim gốc bị lệch tiếng.")
+                            Text("Đã chuẩn hóa 0ms fMP4 (không sidx/elst) + Match Frame Rate & AVFoundation Native (chuẩn Infuse). Chỉ cần chỉnh nếu bản phim gốc bị lệch tiếng.")
                                 .font(.system(size: 18, weight: .medium))
                                 .foregroundColor(PFTheme.textMuted)
                         }
