@@ -155,7 +155,6 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         search.searchResultsUpdater = context.coordinator
         search.obscuresBackgroundDuringPresentation = false
         search.hidesNavigationBarDuringPresentation = false
-        search.showsSearchResultsController = true
         search.searchBar.placeholder = "Phim, phim bộ, diễn viên, đạo diễn, thể loại…"
         model.searchController = search
 
