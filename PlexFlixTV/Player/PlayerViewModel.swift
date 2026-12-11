@@ -203,7 +203,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
     var hdrBadgeLabel: String? {
         guard appleNativeVideoCopied else { return nil }
         guard let v = currentVersion else { return nil }
-        if v.videoStreams.first?.dovi == true { return "DoVi" }
+        if v.videoStreams.first?.dovi == true && (!appleHLSIsActive || remuxSignalsDolbyVision) { return "DoVi" }
         if v.isHdr || v.videoStreams.first?.hdr == true { return "HDR" }
         let trc = stats.colorTrc.lowercased()
         if trc.contains("pq") || trc.contains("2084") || trc.contains("hlg") { return "HDR" }
@@ -265,7 +265,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
     // MARK: - Private Runtime State
 
     private weak var appleController: AppleNativePlayerViewController?
-    private let startFromZeroInitial: Bool
+    private let initialPlaybackTime: Double
     private var hasStartedInitialLoad: Bool = false
     private var isStoppedOrExited: Bool = false
     private var wasUserPaused: Bool = false
@@ -289,6 +289,8 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
     private var appleRawTimeSec: Double = 0.0
     private var appleNativeVideoCodecLabel: String = ""
     private var appleNativeVideoCopied: Bool = true
+    private var remuxSignalsDolbyVision = false
+    private var lastPlaybackSampleDate = Date.distantPast
     private var appleNativeAudioCodecLabel: String = ""
     private var appleNativeAudioCopied: Bool = true
     private var appleNativeAudioChannels: Int = 0
@@ -411,7 +413,9 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
 
     init(launch: ActivePlaybackLaunch) {
         self.playbackInfo = launch.info
-        self.startFromZeroInitial = launch.startFromZero
+        let duration = Double(launch.info.durationMs) / 1000.0
+        let resume = launch.startFromZero ? 0 : Double(launch.info.viewOffsetMs) / 1000.0
+        self.initialPlaybackTime = max(0, min(launch.startAtSeconds ?? resume, duration > 0 ? duration : .greatestFiniteMagnitude))
         self.durationSec = max(1.0, Double(launch.info.durationMs) / 1000.0)
         if let saved = launch.info.savedTrackPrefs {
             self.trackPrefsMemory = EffectiveTrackPrefs(from: saved)
@@ -580,8 +584,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         }
         guard !hasStartedInitialLoad else { return }
         hasStartedInitialLoad = true
-        let initialStart = startFromZeroInitial ? 0.0 : max(0.0, Double(playbackInfo.viewOffsetMs) / 1000.0)
-        startStream(startSeconds: initialStart)
+        startStream(startSeconds: initialPlaybackTime)
     }
 
     private func noteMediaClockAdvanced(to absolute: Double) {
@@ -683,7 +686,15 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
     func applePlayerDidReachEOF() {
         guard !isStoppedOrExited else { return }
         // Guard against premature upstream truncation on remote HLS remuxes: seamlessly continue instead of ending early!
-        if appleHLSIsActive && durationSec > 60.0 && currentTimeSec < (durationSec - 25.0) && prematureEOFRestarts < 2 {
+        if appleHLSIsActive && durationSec > 60.0 && currentTimeSec < durationSec - 25.0 {
+            guard prematureEOFRestarts < 2 else {
+                isPlaying = false
+                bufferingDelayTask?.cancel()
+                isBuffering = false
+                errorMessage = "Nguồn phát kết thúc sớm. Bạn có thể thử lại từ vị trí đang xem hoặc đổi nguồn."
+                reportDualProgress(state: "stopped", timeOverrideSec: currentTimeSec, force: true)
+                return
+            }
             prematureEOFRestarts += 1
             recoveryAnchorSec = currentTimeSec
             lastMediaAdvanceDate = Date()
@@ -971,6 +982,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
                     self.appleHLSEmbeddedBitmapSubs = res.embeddedBitmapSubs ?? [:]
                     self.appleNativeVideoCodecLabel = res.videoCodec ?? version.videoCodec
                     self.appleNativeVideoCopied = res.videoCopied ?? true
+                    self.remuxSignalsDolbyVision = res.dolbyVisionSignaled ?? false
                     self.appleNativeAudioCodecLabel = res.audioCodec ?? version.audioCodec
                     self.appleNativeAudioCopied = res.audioCopied ?? true
                     self.appleNativeAudioChannels = res.audioChannels ?? version.audioChannels
@@ -1590,8 +1602,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             scrubThumbRefining = false
             return
         }
-        if let nearest = findNearestCachedThumb(prefix: prefix, targetBucket: wanted, maxDistanceSec: 60)
-            ?? findNearestCachedThumb(prefix: prefix, targetBucket: wanted, maxDistanceSec: 240) {
+        if let nearest = findNearestCachedThumb(prefix: prefix, targetBucket: wanted, maxDistanceSec: 10) {
             let curDist = (scrubThumbImage != nil && displayedThumbBucket >= 0) ? abs(displayedThumbBucket - wanted) : Int.max
             if abs(nearest.bucket - wanted) < curDist {
                 scrubThumbImage = nearest.image
@@ -1633,9 +1644,8 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             return
         }
 
-        // 2. Two-tier instant local fallback (<= 60s preferred, <= 240s coarse Pass-2 skeleton) -> NEVER blank card!
-        if let nearest = findNearestCachedThumb(prefix: prefix, targetBucket: bucket, maxDistanceSec: 60)
-            ?? findNearestCachedThumb(prefix: prefix, targetBucket: bucket, maxDistanceSec: 240) {
+        // Only display the adjacent ten-second bucket while the exact frame is loading.
+        if let nearest = findNearestCachedThumb(prefix: prefix, targetBucket: bucket, maxDistanceSec: 10) {
             scrubThumbImage = nearest.image
             displayedThumbBucket = nearest.bucket
             scrubThumbLoading = false
@@ -1759,7 +1769,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
                     self.displayedThumbBucket = bucket
                     self.scrubThumbLoading = false
                     self.scrubThumbRefining = false
-                } else if wanted >= 0 && abs(bucket - wanted) <= 240 {
+                } else if wanted >= 0 && abs(bucket - wanted) <= 10 {
                     let curDist = (self.scrubThumbImage != nil && self.displayedThumbBucket >= 0)
                         ? abs(self.displayedThumbBucket - wanted)
                         : Int.max
@@ -2577,7 +2587,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
 
     var formattedAudioOffsetLabel: String {
         let ms = Int((audioOffsetSec * 1000.0).rounded())
-        if ms == 0 { return "0 ms (Tự động · Chuẩn Apple TV)" }
+        if ms == 0 { return "0 ms (không bù thêm)" }
         return ms > 0 ? "+\(ms) ms (Trễ tiếng)" : "\(ms) ms (Sớm tiếng)"
     }
 
@@ -2944,6 +2954,15 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
                 Task { await APIClient.shared.logClientEvent(event: "apple_stall_stage3", detail: diag, sessionId: sid, ratingKey: rk) }
                 applePlayerDidFail(message: "Luồng phát bị đứng quá lâu")
             }
+        }
+
+        if isPlaying, !isStartingAppleHLS, Date().timeIntervalSince(lastPlaybackSampleDate) >= 30,
+           let controller = appleController {
+            lastPlaybackSampleDate = Date()
+            let detail = String(format: "absolute=%.2f ", posSec) + controller.diagnosticSummary()
+            let sid = appleHLSSessionId ?? ""
+            let rk = playbackInfo.ratingKey
+            Task { await APIClient.shared.logClientEvent(event: "playback_sample", detail: detail, sessionId: sid, ratingKey: rk) }
         }
 
         // Periodic 10s Dual Progress Reporting ONLY while actively playing (never spam frozen timestamps while stalled)

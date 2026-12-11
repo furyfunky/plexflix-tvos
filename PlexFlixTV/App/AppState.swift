@@ -257,7 +257,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    func startPlayback(serverId: String, ratingKey: String, startFromZero: Bool = false) async {
+    func startPlayback(serverId: String, ratingKey: String, startFromZero: Bool = false, startAtSeconds: Double? = nil) async {
         // Guard against rapid double-tap or immediate relaunch within 1.1s of player exit
         guard !loadingPlayback, activePlayback == nil else { return }
         if Date().timeIntervalSince(lastPlayerClosedAt) < 1.1 {
@@ -274,7 +274,7 @@ final class AppState: ObservableObject {
             if pb.mediaVersions.isEmpty {
                 showToast("Không tìm thấy file media trên server Plex")
             } else {
-                activePlayback = ActivePlaybackLaunch(info: pb, startFromZero: startFromZero)
+                activePlayback = ActivePlaybackLaunch(info: pb, startFromZero: startFromZero, startAtSeconds: startAtSeconds)
             }
         } catch {
             showToast("Không mở được phim: \(error.localizedDescription)")
@@ -396,7 +396,8 @@ final class AppState: ObservableObject {
             selectedDetailItem = nil
             lastPlayerClosedAt = .distantPast
             Task {
-                await startPlayback(serverId: sid, ratingKey: rk, startFromZero: false)
+                let start = params["start"].flatMap(Double.init)
+                await startPlayback(serverId: sid, ratingKey: rk, startAtSeconds: start.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
             }
             return
         }

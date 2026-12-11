@@ -775,19 +775,12 @@ struct PlayerScreenView: View {
         let aSr = vm.stats.sampleRate > 0 ? "\(vm.stats.sampleRate)Hz" : "48000Hz"
         let hwdecStr = vm.stats.hwdec.isEmpty ? "Apple AVFoundation (VideoToolbox)" : vm.stats.hwdec
 
-        let modeHeader = "● \(vm.activeStreamRouteLabel.uppercased()) · OS HARDWARE A/V SYNC"
+        let modeHeader = vm.activeStreamRouteLabel.uppercased()
         let modeColor = PFTheme.green
-
-        let dispHz = vm.stats.displayFps > 1.0 ? vm.stats.displayFps : 60.0
-        let matchTag = vm.stats.displayCriteriaActive
-            ? "MatchHz: ĐANG KHỚP"
-            : (vm.stats.matchFrameRateEnabled ? "MatchHz: SẴN SÀNG" : "MatchHz: TẮT")
-        let motionLine = String(format: "Sync: Apple OS Hardware Lip-Sync @ %.2fHz (%@)", dispHz, matchTag)
-        let pipelineDesc = vm.stats.videoCopied
-            ? "Zero-Transcode fMP4 (0ms A/V · Chuẩn Infuse)"
-            : "VAAPI H.264 fMP4 (Tương thích phổ quát)"
-        let qualityLine = "Pipeline: \(pipelineDesc)"
-        let outChLabel = vm.stats.outputAudioChannels >= 8 ? "7.1" : (vm.stats.outputAudioChannels >= 6 ? "5.1" : "\(max(2, vm.stats.outputAudioChannels))ch")
+        let motionLine = vm.stats.displayCriteriaActive ? "Match Content · đã yêu cầu chế độ của phim" :
+            (vm.stats.matchFrameRateEnabled ? "Match Content · hệ thống cho phép" : "Match Content · đang tắt")
+        let qualityLine = vm.stats.videoCopied ? "Video · giữ nguyên bản gốc" : "Video · chuyển mã H.264"
+        let outChLabel = vm.stats.outputAudioChannels > 0 ? "\(vm.stats.outputAudioChannels)ch" : "chưa rõ"
         let aoLabel = vm.stats.audioDriver.isEmpty ? "AVFoundation Native" : vm.stats.audioDriver
         let syncLine = String(format: "Audio: %@ · %dch · %@ → %@ [%@] · Offset: %@ · OutLat: %.0fms", aCodec, aCh, aSr, outChLabel, aoLabel, vm.formattedAudioOffsetLabel, vm.stats.outputLatencyMs)
 
@@ -1777,7 +1770,7 @@ private struct OptionsPickerOverlay: View {
                                 Button("+100ms") { vm.adjustAudioOffset(deltaSec: 0.100) }
                                     .buttonStyle(CinemaChipButtonStyle(isSelected: false))
                             }
-                            Text("Đã chuẩn hóa 0ms fMP4 (không sidx/elst) + Match Frame Rate & AVFoundation Native (chuẩn Infuse). Chỉ cần chỉnh nếu bản phim gốc bị lệch tiếng.")
+                            Text("Độ bù thêm áp dụng cho Apple TV này. Đặt 0 ms để dùng thời gian của luồng phát.")
                                 .font(.system(size: 18, weight: .medium))
                                 .foregroundColor(PFTheme.textMuted)
                         }

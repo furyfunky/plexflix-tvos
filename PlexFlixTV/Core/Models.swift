@@ -1449,6 +1449,7 @@ struct ActivePlaybackLaunch: Identifiable, Hashable {
     let id = UUID()
     let info: PlaybackInfo
     let startFromZero: Bool
+    var startAtSeconds: Double? = nil
 }
 
 // MARK: - Playlists
@@ -1998,6 +1999,7 @@ struct AppleHLSSessionResponse: Decodable {
     let subTimeBase: String?
     let videoCodec: String?
     let videoCopied: Bool?
+    let dolbyVisionSignaled: Bool?
     let audioCodec: String?
     let audioCopied: Bool?
     let audioChannels: Int?
@@ -2012,6 +2014,7 @@ struct AppleHLSSessionResponse: Decodable {
         case subTimeBase = "sub_time_base"
         case videoCodec = "video_codec"
         case videoCopied = "video_copied"
+        case dolbyVisionSignaled = "dolby_vision_signaled"
         case audioCodec = "audio_codec"
         case audioCopied = "audio_copied"
         case audioChannels = "audio_channels"
@@ -2060,14 +2063,14 @@ enum PlaybackDisplayMode: String, CaseIterable, Identifiable {
     var shortLabel: String {
         switch self {
         case .autoMatch: return "Auto Hz"
-        case .lock60Hz: return "60Hz"
+        case .lock60Hz: return "Theo hệ thống"
         }
     }
 
     var title: String {
         switch self {
-        case .autoMatch: return "Auto Hz (Chuẩn Infuse) — Tự khớp 24Hz / 25Hz / 60Hz & HDR/Dolby Vision theo TV & Soundbar"
-        case .lock60Hz: return "60Hz Mượt — Giữ cố định 60Hz (không chớp màn hình HDMI khi mở phim)"
+        case .autoMatch: return "Tự khớp tần số và dải động khi tvOS cho phép"
+        case .lock60Hz: return "Giữ chế độ màn hình hiện tại của tvOS (ví dụ 60 Hz)"
         }
     }
 }

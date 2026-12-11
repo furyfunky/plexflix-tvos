@@ -12,7 +12,6 @@ struct PlaybackStats: Equatable {
     var width: Int = 0
     var height: Int = 0
     var fps: Double = 0
-    var displayFps: Double = 0
     var videoSync: String = ""
     var hwdec: String = ""
     var colorTrc: String = ""
@@ -73,7 +72,7 @@ final class AppleNativePlayerViewController: UIViewController {
     private var didReportReadyForCurrentItem: Bool = false
     private var lastDetectedWidth: Int = 0
     private var lastDetectedHeight: Int = 0
-    private var lastDetectedFPS: Double = 23.976
+    private var lastDetectedFPS: Double = 0
 
     override var preferredFocusEnvironments: [UIFocusEnvironment] { [] }
 
@@ -202,6 +201,7 @@ final class AppleNativePlayerViewController: UIViewController {
         clearItemObservers()
         configureAudioSession()
         didReportReadyForCurrentItem = false
+        lastDetectedFPS = 0
         isLoadingNewItem = true
         isUserPaused = false
         isCurrentItemHLS = isHLS
@@ -281,7 +281,7 @@ final class AppleNativePlayerViewController: UIViewController {
     }
 
     private func handleItemReady(_ item: AVPlayerItem) {
-        guard !didReportReadyForCurrentItem else { return }
+        guard item === player.currentItem, !didReportReadyForCurrentItem else { return }
         didReportReadyForCurrentItem = true
 
         let dur = CMTimeGetSeconds(item.duration)
@@ -295,7 +295,7 @@ final class AppleNativePlayerViewController: UIViewController {
             guard let self, !self.isShutDown else { return }
             var w = 0
             var h = 0
-            var fps = 23.976
+            var fps = 0.0
             var detectedFmtDesc: CMVideoFormatDescription? = nil
             if let tracks = try? await asset.loadTracks(withMediaType: .video), let vt = tracks.first {
                 if let size = try? await vt.load(.naturalSize) {
@@ -309,6 +309,7 @@ final class AppleNativePlayerViewController: UIViewController {
                     detectedFmtDesc = first
                 }
             }
+            guard self.player.currentItem === item, !self.isShutDown else { return }
             if w > 0 { self.lastDetectedWidth = w }
             if h > 0 { self.lastDetectedHeight = h }
             if fps >= 15.0 { self.lastDetectedFPS = fps }
@@ -350,8 +351,8 @@ final class AppleNativePlayerViewController: UIViewController {
                   dm.preferredDisplayCriteria == nil else {
                 return
             }
-            let safeFps: Float = (fps >= 15.0 && fps <= 120.0) ? fps : 23.976
-            dm.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: safeFps, formatDescription: formatDescription)
+            guard fps >= 15, fps <= 120 else { return }
+            dm.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: fps, formatDescription: formatDescription)
         }
     }
 
@@ -496,7 +497,6 @@ final class AppleNativePlayerViewController: UIViewController {
         s.width = lastDetectedWidth
         s.height = lastDetectedHeight
         s.fps = lastDetectedFPS
-        s.displayFps = Double(view.window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond)
         s.videoSync = "apple-os-sync"
         s.hwdec = "Apple AVFoundation (VideoToolbox)"
         s.audioCodec = audioCodecHint
@@ -517,7 +517,7 @@ final class AppleNativePlayerViewController: UIViewController {
         s.is4KFastPath = (lastDetectedWidth >= 2560 || lastDetectedHeight >= 1600)
         s.audioDriver = "AVFoundation Native"
         s.matchFrameRateEnabled = view.window?.avDisplayManager.isDisplayCriteriaMatchingEnabled ?? false
-        s.displayCriteriaActive = (view.window?.avDisplayManager.preferredDisplayCriteria != nil) || (matchContentEnabled && s.matchFrameRateEnabled)
+        s.displayCriteriaActive = view.window?.avDisplayManager.preferredDisplayCriteria != nil
         s.videoCopied = videoCopied
         s.audioCopied = audioCopied
         s.outputLatencyMs = session.outputLatency * 1000.0
@@ -550,7 +550,7 @@ final class AppleNativePlayerViewController: UIViewController {
         let dm = view.window?.avDisplayManager
         let matchStr = dm.map { "match=\($0.isDisplayCriteriaMatchingEnabled) crit=\($0.preferredDisplayCriteria != nil)" } ?? "dm=nil"
         let curStr = cur.isFinite ? String(format: "%.2f", cur) : "nan"
-        return "tcs=\(tcs) wait=\(waitReason) rate=\(player.rate) raw=\(curStr) buf=\(String(format: "%.2f", buf)) seekEnd=\(String(format: "%.2f", seekEnd)) st=\(itemStatus) \(matchStr) err=\(itemErr) errLog=(\(errLogStr)) acc=(\(accStr))"
+        return "tcs=\(tcs) wait=\(waitReason) rate=\(player.rate) raw=\(curStr) buf=\(String(format: "%.2f", buf)) seekEnd=\(String(format: "%.2f", seekEnd)) st=\(itemStatus) \(matchStr) err=\(itemErr) errLog=(\(errLogStr)) acc=(\(accStr)) dropped=\(accEvt?.numberOfDroppedVideoFrames ?? 0)"
     }
 
     // MARK: - Clean Shutdown

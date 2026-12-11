@@ -69,7 +69,7 @@ final class APIClient {
     private init() {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
-        cfg.timeoutIntervalForResource = 60
+        cfg.timeoutIntervalForResource = 120
         cfg.httpMaximumConnectionsPerHost = 12
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: cfg)
@@ -421,7 +421,7 @@ final class APIClient {
             qItems.append(URLQueryItem(name: "audio_offset_ms", value: String(max(-2000, min(2000, audioOffsetMs)))))
         }
         comps.queryItems = qItems
-        return try await request(comps.string ?? "/api/apple-hls/\(sid)/\(rk)/\(pid)/session", timeout: 25)
+        return try await request(comps.string ?? "/api/apple-hls/\(sid)/\(rk)/\(pid)/session", timeout: 80)
     }
 
     func stopAppleHLS(sessionId: String) async {
@@ -458,7 +458,7 @@ final class APIClient {
             let sep = pathOrURL.contains("?") ? "&" : "?"
             resolvedPath = "\(pathOrURL)\(sep)since=\(since)"
         }
-        return try await request(resolvedPath, timeout: 45)
+        return try await request(resolvedPath, timeout: 75)
     }
 
     @discardableResult
