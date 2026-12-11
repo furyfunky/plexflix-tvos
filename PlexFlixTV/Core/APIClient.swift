@@ -288,13 +288,14 @@ final class APIClient {
         return try await request(comps.string ?? "/api/explore")
     }
 
-    func searchMedia(query: String, avail: String, limit: Int = 40) async throws -> SearchResponse {
+    func searchMedia(query: String, avail: String, limit: Int = 40, discoverWait: Double = 0.7) async throws -> SearchResponse {
         var comps = URLComponents()
         comps.path = "/api/search"
         comps.queryItems = [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "avail", value: avail),
-            URLQueryItem(name: "limit", value: String(limit))
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "wait", value: String(format: "%.1f", discoverWait))
         ]
         return try await request(comps.string ?? "/api/search")
     }

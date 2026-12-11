@@ -683,6 +683,43 @@ struct DetailResponse: Codable {
 struct SearchResponse: Codable {
     let query: String
     let items: [MediaCardItem]
+    /// Grouped results (Phim lẻ, Phim bộ, Diễn viên & đạo diễn, ...). Absent on old servers.
+    let sections: [SearchSection]?
+    let discoverPending: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case query, items, sections
+        case discoverPending = "discover_pending"
+    }
+}
+
+struct SearchSection: Codable, Hashable, Identifiable {
+    let id: String
+    let kind: String
+    let title: String
+    let items: [MediaCardItem]?
+    let people: [SearchPerson]?
+}
+
+struct SearchPerson: Codable, Hashable, Identifiable {
+    var id: String { tagKey?.isEmpty == false ? tagKey! : name.lowercased() }
+    let name: String
+    let alias: String?
+    let thumb: String?
+    let tagKey: String?
+    let role: String?
+    let libraryCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case name, alias, thumb, role
+        case tagKey = "tag_key"
+        case libraryCount = "library_count"
+    }
+
+    var castMember: CastMember {
+        CastMember(name: name, role: role, thumb: thumb, tagKey: tagKey,
+                   kind: role == "Đạo diễn" ? "director" : "actor")
+    }
 }
 
 // MARK: - Taxonomy & Explore
