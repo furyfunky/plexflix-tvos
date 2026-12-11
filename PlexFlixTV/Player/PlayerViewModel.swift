@@ -2034,7 +2034,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             || (vttPartialWindowStartSec > 5.0 && cur < (vttPartialWindowStartSec - 2.0))
         )
         let needBitmapExtend = bitmapPartialWindowEndSec > 10.0 && (
-            cur >= (bitmapPartialWindowEndSec - 28.0)
+            cur >= (bitmapPartialWindowEndSec - 52.0)
             || (bitmapPartialWindowStartSec > 5.0 && cur < (bitmapPartialWindowStartSec - 2.0))
         )
         if needVTTExtend || needBitmapExtend {
@@ -2925,6 +2925,11 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
 
         // Stall Watchdog: detect silent mid-stream freezes and self-heal seamlessly!
         if isPlaying && !isPausedScrubbing && !isQuickSeeking && errorMessage == nil && !isStartingAppleHLS {
+            // Initial format negotiation and the seek to a resume point can take
+            // several seconds on HDR media before the item can actually play.
+            if appleController?.canMonitorPlaybackForStalls != true {
+                lastMediaAdvanceDate = Date()
+            }
             let stalledSec = Date().timeIntervalSince(lastMediaAdvanceDate)
             if stallRecoveryStage == 0 && stalledSec >= 7.0 {
                 stallRecoveryStage = 1

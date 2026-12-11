@@ -227,6 +227,7 @@ final class AppleNativePlayerViewController: UIViewController {
         itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.isShutDown else { return }
+                guard observedItem === self.player.currentItem else { return }
                 switch observedItem.status {
                 case .readyToPlay:
                     self.handleItemReady(observedItem)
@@ -328,7 +329,7 @@ final class AppleNativePlayerViewController: UIViewController {
             let tol = CMTime(seconds: isCurrentItemHLS ? 0.25 : 0.5, preferredTimescale: 1000)
             player.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self, !self.isShutDown else { return }
+                    guard let self, !self.isShutDown, self.player.currentItem === item else { return }
                     if !self.isUserPaused {
                         self.player.rate = self.desiredSpeed
                     }
@@ -399,6 +400,11 @@ final class AppleNativePlayerViewController: UIViewController {
                 }
             }
         }
+    }
+
+    var canMonitorPlaybackForStalls: Bool {
+        player.currentItem?.status == .readyToPlay && !isUserPaused
+            && (!isLoadingNewItem || player.timeControlStatus != .paused)
     }
 
     func recoverFromStall() {
