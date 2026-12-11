@@ -114,11 +114,24 @@ struct SearchView: View {
             .background(PFTheme.bg.ignoresSafeArea())
             .onAppear {
                 model.availFilter = appState.availFilter.rawValue
+                consumePendingQuery()
             }
             .onChange(of: appState.availFilter) { _, newValue in
                 model.availFilter = newValue.rawValue
                 model.schedule(immediate: true)
             }
+            .onChange(of: appState.pendingSearchQuery) { _, _ in
+                consumePendingQuery()
+            }
+    }
+
+    private func consumePendingQuery() {
+        guard let q = appState.pendingSearchQuery else { return }
+        appState.pendingSearchQuery = nil
+        // Let UIKit create the search controller first when the tab was just opened.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            model.setQuery(q)
+        }
     }
 }
 

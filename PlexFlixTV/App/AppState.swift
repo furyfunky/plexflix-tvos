@@ -20,6 +20,8 @@ final class AppState: ObservableObject {
 
     // Navigation & Filtering
     @Published var activeSection: AppSection = .forYou
+    /// Query handed to the Search screen by `plexflix://search?q=…` (Siri/automation); consumed once.
+    @Published var pendingSearchQuery: String? = nil
     @Published var availFilter: AvailFilter = .all
     @Published var sidebarExpanded: Bool = false
     @Published var contentFocusToken: Int = 0
@@ -388,6 +390,14 @@ final class AppState: ObservableObject {
             }
         }
         let host = (comps.host ?? "").lowercased()
+
+        if host == "search" {
+            selectedPerson = nil
+            selectedDetailItem = nil
+            pendingSearchQuery = params["q"] ?? ""
+            activeSection = .search
+            return
+        }
 
         if host == "play",
            let sid = params["server_id"], !sid.isEmpty,
