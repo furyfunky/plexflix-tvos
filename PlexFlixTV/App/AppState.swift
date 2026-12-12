@@ -25,6 +25,8 @@ final class AppState: ObservableObject {
     @Published var availFilter: AvailFilter = .all
     @Published var sidebarExpanded: Bool = false
     @Published var contentFocusToken: Int = 0
+    /// Bumped when Search is opened (side rail or deep link) so focus lands on its keyboard.
+    @Published var searchFocusToken: Int = 0
 
     // Feed State + SWR Cache
     @Published var feed: HomeFeedResponse? = nil
@@ -150,6 +152,9 @@ final class AppState: ObservableObject {
 
     func selectSection(_ section: AppSection) {
         sidebarExpanded = false
+        if section == .search {
+            searchFocusToken &+= 1
+        }
         if section == activeSection {
             requestContentFocus()
             if section.isFeedTab {
@@ -396,6 +401,8 @@ final class AppState: ObservableObject {
             selectedDetailItem = nil
             pendingSearchQuery = params["q"] ?? ""
             activeSection = .search
+            sidebarExpanded = false
+            searchFocusToken &+= 1
             return
         }
 

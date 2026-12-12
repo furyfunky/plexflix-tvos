@@ -74,6 +74,13 @@ final class AppleNativePlayerViewController: UIViewController {
     private var lastDetectedHeight: Int = 0
     private var lastDetectedFPS: Double = 0
 
+    // Refresh rate the Apple TV is actually sending to the TV (24/25/50/60 Hz), from a display link.
+    private var refreshLink: CADisplayLink?
+    private var refreshIntervals: [CFTimeInterval] = []
+    private var lastRefreshTick: CFTimeInterval = 0
+    private var nominalRefreshHz: Double = 0
+    private(set) var measuredRefreshHz: Double = 0
+
     override var preferredFocusEnvironments: [UIFocusEnvironment] { [] }
 
     override func viewDidLoad() {
@@ -90,6 +97,8 @@ final class AppleNativePlayerViewController: UIViewController {
         playerVC.showsPlaybackControls = false
         playerVC.appliesPreferredDisplayCriteriaAutomatically = matchContentEnabled
         playerVC.videoGravity = .resizeAspect
+
+        startRefreshProbe()
 
         addChild(playerVC)
         playerVC.view.frame = view.bounds
@@ -579,7 +588,19 @@ final class AppleNativePlayerViewController: UIViewController {
         let dm = view.window?.avDisplayManager
         let matchStr = dm.map { "match=\($0.isDisplayCriteriaMatchingEnabled) crit=\($0.preferredDisplayCriteria != nil)" } ?? "dm=nil"
         let curStr = cur.isFinite ? String(format: "%.2f", cur) : "nan"
-        return "tcs=\(tcs) wait=\(waitReason) rate=\(player.rate) raw=\(curStr) buf=\(String(format: "%.2f", buf)) seekEnd=\(String(format: "%.2f", seekEnd)) st=\(itemStatus) \(matchStr) err=\(itemErr) errLog=(\(errLogStr)) acc=(\(accStr)) dropped=\(accEvt?.numberOfDroppedVideoFrames ?? 0) \(displayAndAudioRouteSummary())"
+        return "tcs=\(tcs) wait=\(waitReason) rate=\(player.rate) raw=\(curStr) buf=\(String(format: "%.2f", buf)) seekEnd=\(String(format: "%.2f", seekEnd)) st=\(itemStatus) \(matchStr) err=\(itemErr) errCode=(\(Self.errorChain(item?.error))) errLog=(\(errLogStr)) acc=(\(accStr)) dropped=\(accEvt?.numberOfDroppedVideoFrames ?? 0) \(displayAndAudioRouteSummary())"
+    }
+
+    /// "AVFoundationErrorDomain -11829 < CoreMediaErrorDomain -12927": the codes behind AVPlayer's one-word
+    /// messages ("Không thể mở") are what tell HDR, codec and playlist problems apart.
+    static func errorChain(_ error: Error?) -> String {
+        var parts: [String] = []
+        var current = error.map { $0 as NSError }
+        while let e = current, parts.count < 4 {
+            parts.append("\(e.domain) \(e.code)")
+            current = e.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return parts.isEmpty ? "nil" : parts.joined(separator: " < ")
     }
 
     /// What tvOS actually asked the TV for, the frame rate being decoded and the audio route.
@@ -601,9 +622,13 @@ final class AppleNativePlayerViewController: UIViewController {
         let session = AVAudioSession.sharedInstance()
         let port = session.currentRoute.outputs.first
         let portStr = port.map { "\($0.portType.rawValue):\($0.channels?.count ?? 0)ch" } ?? "none"
-        return String(format: "dc=%@ sw=%@ fps=%.3f outLat=%.0fms io=%.0fms route=%@ outCh=%ld sr=%.0f",
-                      critStr, switching ? "1" : "0", itemFps, session.outputLatency * 1000.0,
-                      session.ioBufferDuration * 1000.0, portStr, session.outputNumberOfChannels, session.sampleRate)
+        // hdrOK=0 means tvOS runs SDR-only ("Enable HDR" not turned on): HDR-only streams cannot open.
+        // hz = refresh rate actually sent over HDMI (24/25/50/60), hzNom = what the display link expects.
+        return String(format: "dc=%@ sw=%@ fps=%.3f hz=%.2f hzNom=%.2f hdrOK=%@ outLat=%.0fms io=%.0fms route=%@ outCh=%ld sr=%.0f",
+                      critStr, switching ? "1" : "0", itemFps, measuredRefreshHz, nominalRefreshHz,
+                      AVPlayer.eligibleForHDRPlayback ? "1" : "0",
+                      session.outputLatency * 1000.0, session.ioBufferDuration * 1000.0, portStr,
+                      session.outputNumberOfChannels, session.sampleRate)
     }
 
     // MARK: - Clean Shutdown
@@ -622,9 +647,57 @@ final class AppleNativePlayerViewController: UIViewController {
         }
         statusObserver?.invalidate()
         statusObserver = nil
+        refreshLink?.invalidate()
+        refreshLink = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         view.window?.avDisplayManager.preferredDisplayCriteria = nil
+    }
+
+    // MARK: - Output refresh rate probe
+
+    private func startRefreshProbe() {
+        guard refreshLink == nil else { return }
+        let link = CADisplayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        refreshLink = link
+    }
+
+    fileprivate func recordRefreshTick(_ link: CADisplayLink) {
+        let frame = link.targetTimestamp - link.timestamp
+        if frame > 0.004 {
+            nominalRefreshHz = 1.0 / frame
+        }
+        if lastRefreshTick > 0 {
+            let dt = link.timestamp - lastRefreshTick
+            if dt > 0.004 && dt < 0.25 {
+                refreshIntervals.append(dt)
+                if refreshIntervals.count > 60 {
+                    refreshIntervals.removeFirst(refreshIntervals.count - 60)
+                }
+                // Median: a busy main thread occasionally skips a tick.
+                measuredRefreshHz = 1.0 / refreshIntervals.sorted()[refreshIntervals.count / 2]
+            }
+        }
+        lastRefreshTick = link.timestamp
+    }
+}
+
+/// CADisplayLink retains its target; this keeps the player controller free to deallocate.
+@MainActor
+private final class DisplayLinkProxy: NSObject {
+    weak var owner: AppleNativePlayerViewController?
+
+    init(_ owner: AppleNativePlayerViewController) {
+        self.owner = owner
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let owner else {
+            link.invalidate()
+            return
+        }
+        owner.recordRefreshTick(link)
     }
 }
 

@@ -219,9 +219,9 @@ struct RootContainerView: View {
 
     private var showsFloatingAvailBar: Bool {
         switch appState.activeSection {
-        case .forYou, .cnPrestige, .movies, .series, .uhd, .explore, .search:
+        case .forYou, .cnPrestige, .movies, .series, .uhd, .explore:
             return true
-        case .watchlist, .tasks, .settings:
+        case .search, .watchlist, .tasks, .settings:
             return false
         }
     }

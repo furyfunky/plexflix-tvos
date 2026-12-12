@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import SwiftUI
 import UIKit
 import Combine
@@ -752,7 +753,11 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             isPlaying = false
             reportDualProgress(state: "stopped", force: true)
         }
-        errorMessage = "Không thể phát nguồn video này (\(message)). Hãy bấm Thử lại hoặc đổi nguồn trong Tuỳ chọn."
+        if let v = currentVersion, versionIsHDR(v), !AVPlayer.eligibleForHDRPlayback {
+            errorMessage = Self.hdrDisabledMessage
+        } else {
+            errorMessage = "Không thể phát nguồn video này (\(message)). Hãy bấm Thử lại hoặc đổi nguồn trong Tuỳ chọn."
+        }
         showTopBanner = true
     }
 
@@ -821,7 +826,43 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
     }
 
+    // MARK: - HDR availability on this Apple TV
+
+    /// tvOS refuses HDR-only HLS while the Apple TV itself runs SDR (Settings → Video and Audio still offers
+    /// "Enable HDR"): AVPlayer then fails with "Không thể mở" / "URL không được hỗ trợ" / CoreMedia -12927.
+    static let hdrDisabledMessage = "Phim này là HDR nhưng Apple TV đang tắt HDR. Vào Cài đặt → Video và Âm thanh → bấm “Enable HDR” (giữ Khớp nội dung: Dải động & Tốc độ khung hình) rồi mở lại phim."
+
+    private func versionIsHDR(_ v: MediaVersionInfo) -> Bool {
+        v.isHdr || v.videoStreams.first?.hdr == true || v.videoStreams.first?.dovi == true
+    }
+
+    /// When the Apple TV can't show HDR, play an SDR copy of the same title if one exists, otherwise explain
+    /// how to turn HDR on. Returns true when the caller must not start the current version.
+    private func redirectIfHDRUnavailable() -> Bool {
+        guard let v = currentVersion, versionIsHDR(v), !AVPlayer.eligibleForHDRPlayback else { return false }
+        let rk = playbackInfo.ratingKey
+        if let sdr = playbackInfo.mediaVersions.firstIndex(where: { !versionIsHDR($0) }) {
+            activeVersionIndex = sdr
+            showPlayerToast("Apple TV đang tắt HDR — phát bản \(playbackInfo.mediaVersions[sdr].label)")
+            Task { await APIClient.shared.logClientEvent(event: "apple_hdr_unavailable", detail: "switched_version", sessionId: "", ratingKey: rk) }
+            return false
+        }
+        if let alt = playbackInfo.altServers.first(where: { !$0.isHdr }) {
+            showPlayerToast("Apple TV đang tắt HDR — chuyển sang bản \(alt.resolution) trên \(alt.serverName)")
+            Task { await APIClient.shared.logClientEvent(event: "apple_hdr_unavailable", detail: "switched_server", sessionId: "", ratingKey: rk) }
+            switchToTarget(serverId: alt.serverId, ratingKey: alt.ratingKey, keepPosition: true)
+            return true
+        }
+        Task { await APIClient.shared.logClientEvent(event: "apple_hdr_unavailable", detail: "blocked", sessionId: "", ratingKey: rk) }
+        errorMessage = Self.hdrDisabledMessage
+        showTopBanner = true
+        return true
+    }
+
     private func startStream(startSeconds: Double, keepManualAudioOrdinal: Bool = false) {
+        if redirectIfHDRUnavailable() {
+            return
+        }
         guard let version = currentVersion else {
             errorMessage = "Không tìm thấy phiên bản media hợp lệ trên máy chủ Plex."
             return

@@ -18,6 +18,7 @@ final class SearchModel: ObservableObject {
     ]
 
     weak var searchController: UISearchController?
+    weak var containerController: UIViewController?
     var availFilter: String = "all"
     private var searchTask: Task<Void, Never>?
 
@@ -88,6 +89,23 @@ final class SearchModel: ObservableObject {
         UserDefaults.standard.set(recent, forKey: Self.recentKey)
     }
 
+    /// Put the remote's focus on the search keyboard when Search opens (like the Plex / TV apps) instead of
+    /// leaving it in the side rail. Skipped when focus is already inside search (keyboard or a result).
+    func focusKeyboard() {
+        Task { @MainActor [weak self] in
+            // Twice: SwiftUI may still be settling its own default focus after the tab switch.
+            for pause: UInt64 in [150_000_000, 350_000_000] {
+                try? await Task.sleep(nanoseconds: pause)
+                guard let container = self?.containerController, let window = container.view.window,
+                      let system = UIFocusSystem.focusSystem(for: window) else { continue }
+                if let item = system.focusedItem, UIFocusSystem.environment(container, contains: item) {
+                    return
+                }
+                system.requestFocusUpdate(to: container)
+            }
+        }
+    }
+
     func clearRecent() {
         recent = []
         UserDefaults.standard.removeObject(forKey: Self.recentKey)
@@ -113,12 +131,14 @@ struct SearchView: View {
         TVSearchContainer(model: model, appState: appState)
             .background(PFTheme.bg.ignoresSafeArea())
             .onAppear {
-                model.availFilter = appState.availFilter.rawValue
+                // Search always covers everything: titles missing from the library have their own row,
+                // and the Home filter bar is hidden here (it covered the keyboard's placeholder).
+                model.availFilter = "all"
                 consumePendingQuery()
+                model.focusKeyboard()
             }
-            .onChange(of: appState.availFilter) { _, newValue in
-                model.availFilter = newValue.rawValue
-                model.schedule(immediate: true)
+            .onChange(of: appState.searchFocusToken) { _, _ in
+                model.focusKeyboard()
             }
             .onChange(of: appState.pendingSearchQuery) { _, _ in
                 consumePendingQuery()
@@ -160,6 +180,7 @@ struct TVSearchContainer: UIViewControllerRepresentable {
 
         let container = UISearchContainerViewController(searchController: search)
         container.view.backgroundColor = .clear
+        model.containerController = container
         return container
     }
 
@@ -228,7 +249,7 @@ struct SearchResultsView: View {
         } else if let items = section.items, !items.isEmpty {
             MediaRowView(
                 row: FeedRow(id: "search_\(section.id)", title: section.title,
-                             subtitle: "\(items.count) kết quả", isContinue: nil, items: items),
+                             subtitle: nil, isContinue: nil, items: items),
                 onPlayDirect: { appState.playPrimarySource(of: $0) },
                 onToggleWatchlist: { target in
                     Task { _ = await appState.toggleWatchlist(for: target) }
