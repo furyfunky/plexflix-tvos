@@ -98,12 +98,23 @@ final class SearchModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: pause)
                 guard let container = self?.containerController, let window = container.view.window,
                       let system = UIFocusSystem.focusSystem(for: window) else { continue }
-                if let item = system.focusedItem, UIFocusSystem.environment(container, contains: item) {
+                if let item = system.focusedItem, Self.focus(item, isInside: container) {
                     return
                 }
                 system.requestFocusUpdate(to: container)
             }
         }
+    }
+
+    private static func focus(_ item: UIFocusEnvironment, isInside container: UIFocusEnvironment) -> Bool {
+        var env: UIFocusEnvironment? = item
+        while let current = env {
+            if current === container {
+                return true
+            }
+            env = current.parentFocusEnvironment
+        }
+        return false
     }
 
     func clearRecent() {
