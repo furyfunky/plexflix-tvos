@@ -9,6 +9,8 @@ struct DetailView: View {
     @State private var detailItem: MediaCardItem
     @State private var similar: [MediaCardItem] = []
     @State private var selectedSource: MediaSource?
+    /// "Phụ đề & thuyết minh" per source (key: serverId:ratingKey), shown in the info box.
+    @State private var sourceLangs: [String: SourceLangs] = [:]
     @State private var seasons: [SeasonItem] = []
     @State private var selectedSeasonIdx: Int = 0
     @State private var loadingDetail: Bool = false
@@ -201,6 +203,9 @@ struct DetailView: View {
         }
         .task(id: seasonFetchKey) {
             await loadSeasonsForSelectedSource()
+        }
+        .task(id: sourceLangsTaskKey) {
+            await loadSourceLangs()
         }
         .onChange(of: initialItem.id) { _, _ in
             navigateInPlace(to: initialItem)
@@ -791,6 +796,9 @@ struct DetailView: View {
             // Right column (~1/3): Credits & Details
             if hasRightMetadata {
                 VStack(alignment: .leading, spacing: 14) {
+                    if let langs = sourceLangsRowValue {
+                        metadataRow(label: "Phụ đề & thuyết minh", value: langs)
+                    }
                     if let genres = detailItem.genres, !genres.isEmpty {
                         metadataRow(label: "Thể loại", value: genres.joined(separator: ", "))
                     }
@@ -825,12 +833,69 @@ struct DetailView: View {
     }
 
     private var hasRightMetadata: Bool {
-        !(detailItem.genres ?? []).isEmpty
+        sourceLangsRowValue != nil
+            || !(detailItem.genres ?? []).isEmpty
             || !(detailItem.countries ?? []).isEmpty
             || !(detailItem.directors ?? []).isEmpty
             || !(detailItem.cast ?? []).isEmpty
             || !(detailItem.studio ?? "").isEmpty
             || !(detailItem.imdbId ?? "").isEmpty
+    }
+
+    // MARK: - Per-source subtitles / Vietnamese audio ("Phụ đề & thuyết minh")
+
+    private func sourceLangKey(_ src: MediaSource) -> String {
+        let showKey = (src.showRatingKey?.isEmpty == false) ? src.showRatingKey! : src.ratingKey
+        return "\(src.serverId):\(detailItem.isShow ? showKey : src.ratingKey)"
+    }
+
+    private var sourceLangsTaskKey: String {
+        sources.prefix(8).map { sourceLangKey($0) }.joined(separator: "|")
+    }
+
+    private var sourceLangsRowValue: String? {
+        guard detailItem.availability.available, let src = selectedSource ?? sources.first else { return nil }
+        guard let info = sourceLangs[sourceLangKey(src)] else { return "Đang kiểm tra…" }
+        if info.ok {
+            return info.scopeNote.isEmpty ? info.label : "\(info.label) (\(info.scopeNote))"
+        }
+        return info.error.isEmpty ? "Không kiểm tra được" : info.error
+    }
+
+    /// The source on screen first, the others 0.4 s later (slow shared servers answer in turn).
+    private func loadSourceLangs() async {
+        let mediaType = detailItem.isShow ? "show" : ""
+        let firstKey = (selectedSource ?? sources.first).map { sourceLangKey($0) } ?? ""
+        let pending = sources.prefix(8)
+            .map { src -> (serverId: String, ratingKey: String, key: String) in
+                let showKey = (src.showRatingKey?.isEmpty == false) ? src.showRatingKey! : src.ratingKey
+                return (src.serverId, detailItem.isShow ? showKey : src.ratingKey, sourceLangKey(src))
+            }
+            .filter { sourceLangs[$0.key] == nil }
+            .sorted { $0.key == firstKey && $1.key != firstKey }
+        guard !pending.isEmpty else { return }
+        await withTaskGroup(of: (String, SourceLangs)?.self) { group in
+            for (idx, src) in pending.enumerated() {
+                group.addTask { () -> (String, SourceLangs)? in
+                    if idx > 0 { try? await Task.sleep(nanoseconds: 400_000_000) }
+                    // Cancelled (sources changed / view left): store nothing so the next run retries.
+                    guard !Task.isCancelled else { return nil }
+                    do {
+                        let res = try await APIClient.shared.fetchSourceLangs(
+                            serverId: src.serverId, ratingKey: src.ratingKey, mediaType: mediaType
+                        )
+                        return (src.key, res)
+                    } catch {
+                        return Task.isCancelled ? nil : (src.key, SourceLangs(ok: false))
+                    }
+                }
+            }
+            for await result in group {
+                if let r = result {
+                    sourceLangs[r.0] = r.1
+                }
+            }
+        }
     }
 
     private func metadataRow(label: String, value: String) -> some View {

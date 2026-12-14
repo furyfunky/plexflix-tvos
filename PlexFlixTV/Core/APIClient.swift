@@ -388,6 +388,14 @@ final class APIClient {
 
     // MARK: - Playback, Progress & Track Prefs
 
+    func fetchSourceLangs(serverId: String, ratingKey: String, mediaType: String) async throws -> SourceLangs {
+        let sid = serverId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? serverId
+        let rk = ratingKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ratingKey
+        let q = mediaType.isEmpty ? "" : "?media_type=\(mediaType)"
+        // The server waits up to 25 s per Plex call on slow shared servers (2 calls for a series).
+        return try await request("/api/source-langs/\(sid)/\(rk)\(q)", timeout: 60)
+    }
+
     func fetchPlayback(serverId: String, ratingKey: String) async throws -> PlaybackInfo {
         let sid = serverId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? serverId
         let rk = ratingKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ratingKey

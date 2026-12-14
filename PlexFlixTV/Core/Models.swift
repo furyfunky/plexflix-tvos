@@ -144,6 +144,34 @@ struct MediaSource: Codable, Hashable, Identifiable {
     }
 }
 
+/// /api/source-langs: Vietnamese audio / Vietnamese & English subtitles of one source (detail info box).
+struct SourceLangs: Decodable, Hashable {
+    let ok: Bool
+    let label: String
+    let scopeNote: String
+    let error: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, label, error
+        case scopeNote = "scope_note"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+        label = (try? c.decode(String.self, forKey: .label)) ?? ""
+        scopeNote = (try? c.decode(String.self, forKey: .scopeNote)) ?? ""
+        error = (try? c.decode(String.self, forKey: .error)) ?? ""
+    }
+
+    init(ok: Bool, label: String = "", scopeNote: String = "", error: String = "") {
+        self.ok = ok
+        self.label = label
+        self.scopeNote = scopeNote
+        self.error = error
+    }
+}
+
 struct Availability: Codable, Hashable {
     let available: Bool
     let serverCount: Int
