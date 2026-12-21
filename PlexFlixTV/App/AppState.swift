@@ -82,7 +82,12 @@ final class AppState: ObservableObject {
 
     // MARK: - Startup & Server Discovery
 
+    private var bootstrapRunning = false
+
     func bootstrap() async {
+        guard !bootstrapRunning else { return }
+        bootstrapRunning = true
+        defer { bootstrapRunning = false }
         discoveringServer = true
         serverError = nil
         if let found = await APIClient.shared.autoDiscoverServer() {
@@ -93,11 +98,25 @@ final class AppState: ObservableObject {
             await refreshAllInitial()
             startBackgroundPolling()
             consumePendingDeepLinkIfNeeded()
+            Task { await APIClient.shared.flushConnectionFailures() }
         } else {
             discoveringServer = false
             serverReady = false
             serverError = "Không tìm thấy máy chủ PlexFlix trong mạng LAN. Hãy nhập địa chỉ server."
             showServerSetup = true
+        }
+    }
+
+    /// Coming back to the app (e.g. after the TV slept): if the last connection attempt failed,
+    /// try again by itself instead of leaving the error / server setup screen up.
+    func handleBecameActive() {
+        if !serverReady {
+            guard !discoveringServer else { return }
+            Task { await bootstrap() }
+        } else if feed == nil {
+            Task { await loadCurrentFeed(force: true) }
+        } else {
+            Task { await APIClient.shared.flushConnectionFailures() }
         }
     }
 

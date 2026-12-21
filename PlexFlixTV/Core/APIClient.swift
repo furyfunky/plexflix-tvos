@@ -33,6 +33,39 @@ enum PFAPIError: LocalizedError {
     }
 }
 
+/// Small persistent ring of connection failures (max 20), sent to the server later.
+enum ConnectionFailureLog {
+    private static let key = "plexflix_conn_fail_log_v1"
+    private static let lock = NSLock()
+
+    static func record(path: String, error: Error, attempts: Int) {
+        let ns = error as NSError
+        let ts = ISO8601DateFormatter().string(from: Date())
+        let p = path.split(separator: "?").first.map(String.init) ?? path
+        append("\(ts) \(p) code=\(ns.code) tries=\(attempts)")
+    }
+
+    static func recordDiscoveryRetry(rounds: Int) {
+        let ts = ISO8601DateFormatter().string(from: Date())
+        append("\(ts) discovery ok_after_rounds=\(rounds)")
+    }
+
+    private static func append(_ line: String) {
+        lock.lock(); defer { lock.unlock() }
+        var arr = UserDefaults.standard.stringArray(forKey: key) ?? []
+        arr.append(line)
+        if arr.count > 20 { arr.removeFirst(arr.count - 20) }
+        UserDefaults.standard.set(arr, forKey: key)
+    }
+
+    static func drain() -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        let arr = UserDefaults.standard.stringArray(forKey: key) ?? []
+        UserDefaults.standard.removeObject(forKey: key)
+        return arr
+    }
+}
+
 struct SimpleOKResponse: Codable {
     let ok: Bool?
     let error: String?
@@ -174,19 +207,39 @@ final class APIClient {
 
     func autoDiscoverServer() async -> String? {
         let candidates = defaultCandidateURLs()
-        // Try saved URL first for fastest cold start
-        if let first = candidates.first, await probeServer(first) {
-            baseURL = first
-            return first
-        }
-        // Probe remaining candidates sequentially in priority order (LAN first)
-        for cand in candidates.dropFirst() {
-            if await probeServer(cand) {
-                savedServerURL = cand
-                return cand
+        // The TV's network can take several seconds to come back after sleep, so keep
+        // trying all candidates for ~25 s before giving up.
+        let deadline = Date().addingTimeInterval(25)
+        var round = 0
+        repeat {
+            round += 1
+            // Try saved URL first for fastest cold start
+            if let first = candidates.first, await probeServer(first) {
+                baseURL = first
+                if round > 1 { ConnectionFailureLog.recordDiscoveryRetry(rounds: round) }
+                return first
             }
-        }
+            // Probe remaining candidates sequentially in priority order (LAN first)
+            for cand in candidates.dropFirst() {
+                if await probeServer(cand) {
+                    savedServerURL = cand
+                    if round > 1 { ConnectionFailureLog.recordDiscoveryRetry(rounds: round) }
+                    return cand
+                }
+            }
+            if Task.isCancelled { break }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        } while Date() < deadline
+        ConnectionFailureLog.record(path: "discovery", error: URLError(.cannotConnectToHost), attempts: round)
         return nil
+    }
+
+    /// Send connection failures stored while the server was unreachable (they could not be
+    /// logged at the time) so they show up in the PlexFlix journal as [ClientLog] conn_fail.
+    func flushConnectionFailures() async {
+        let items = ConnectionFailureLog.drain()
+        guard !items.isEmpty else { return }
+        await logClientEvent(event: "conn_fail", detail: items.joined(separator: " | "))
     }
 
     func resolveURL(_ pathOrURL: String?) -> URL? {
@@ -229,16 +282,41 @@ final class APIClient {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: req)
-        } catch {
+        var fetched: (Data, URLResponse)? = nil
+        // Right after the Apple TV wakes from sleep its network (and any kept-alive socket)
+        // is often not usable for a few seconds: retry transient failures of GET requests
+        // instead of surfacing "Không thể kết nối máy chủ PlexFlix" at once.
+        var attempt = 0
+        while true {
+            do {
+                fetched = try await session.data(for: req)
+                break
+            } catch {
+                let code = (error as? URLError)?.code
+                if code == .cancelled || Task.isCancelled {
+                    throw PFAPIError.serverUnreachable
+                }
+                let transient: Set<URLError.Code> = [
+                    .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
+                    .cannotFindHost, .dnsLookupFailed, .timedOut, .resourceUnavailable
+                ]
+                // a long request that timed out already waited long enough: don't repeat it
+                let slowTimeout = code == .timedOut && timeout > 10
+                if method == "GET", let code, transient.contains(code), !slowTimeout, attempt < 3 {
+                    attempt += 1
+                    try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_200_000_000)
+                    continue
+                }
+                if path != "/api/client-log" {
+                    ConnectionFailureLog.record(path: path, error: error, attempts: attempt + 1)
+                }
+                throw PFAPIError.serverUnreachable
+            }
+        }
+        guard let result = fetched, let http = result.1 as? HTTPURLResponse else {
             throw PFAPIError.serverUnreachable
         }
-        guard let http = response as? HTTPURLResponse else {
-            throw PFAPIError.serverUnreachable
-        }
+        let data = result.0
         guard (200...299).contains(http.statusCode) else {
             var msg = String(data: data, encoding: .utf8) ?? ""
             if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
