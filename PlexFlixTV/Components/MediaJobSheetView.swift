@@ -8,7 +8,7 @@ struct MediaJobSheetView: View {
 
     @State private var lockedEpisode: EpisodeItem?
     @State private var selectedSeasonNum: Int
-    @State private var scopeMode: String // "range" | "season" | "series"
+    @State private var scopeMode: String // "range" | "season" | "series" | "unwatched"
     @State private var episodeRange: String
 
     // Options
@@ -76,6 +76,31 @@ struct MediaJobSheetView: View {
         request.seasons.first(where: { $0.seasonNum == selectedSeasonNum }) ?? request.seasons.first
     }
 
+    /// Episodes of the selected season not marked watched (in-progress ones count as not watched).
+    private var unwatchedEpisodes: [EpisodeItem] {
+        (activeSeasonObj?.episodes ?? []).filter { !$0.watched }
+    }
+
+    /// e.g. "28-36" or "3,5-6": sent as a normal season + episode_range, which the server already understands.
+    private var unwatchedRange: String {
+        Self.compactRange(unwatchedEpisodes.map { $0.episodeNum })
+    }
+
+    private static func compactRange(_ nums: [Int]) -> String {
+        let sorted = Array(Set(nums.filter { $0 >= 0 })).sorted()
+        var parts: [String] = []
+        var i = 0
+        while i < sorted.count {
+            var j = i
+            while j + 1 < sorted.count && sorted[j + 1] == sorted[j] + 1 {
+                j += 1
+            }
+            parts.append(j > i ? "\(sorted[i])-\(sorted[j])" : "\(sorted[i])")
+            i = j + 1
+        }
+        return parts.joined(separator: ",")
+    }
+
     private var totalSeriesEpisodes: Int {
         request.seasons.reduce(0) { acc, s in
             acc + (s.episodeCount > 0 ? s.episodeCount : s.episodes.count)
@@ -102,7 +127,8 @@ struct MediaJobSheetView: View {
     private var preflightQueryKey: String {
         let epKey = lockedEpisode?.ratingKey ?? ""
         let trimmedRange = episodeRange.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(request.source.serverId)|\(targetRatingKey)|\(targetMediaType)|\(epKey)|\(scopeMode)|\(selectedSeasonNum)|\(trimmedRange)"
+        let unwatchedKey = scopeMode == "unwatched" ? unwatchedRange : ""
+        return "\(request.source.serverId)|\(targetRatingKey)|\(targetMediaType)|\(epKey)|\(scopeMode)|\(selectedSeasonNum)|\(trimmedRange)|\(unwatchedKey)"
     }
 
     private var accentColor: Color {
@@ -526,6 +552,18 @@ struct MediaJobSheetView: View {
                     modeValue: "season"
                 )
 
+                if !(activeSeasonObj?.episodes.isEmpty ?? true) {
+                    let unwatchedCount = unwatchedEpisodes.count
+                    scopeChipButton(
+                        title: "Tập chưa xem",
+                        subtitle: unwatchedCount > 0
+                            ? "\(unwatchedCount) tập · Season \(selectedSeasonNum)"
+                            : "Đã xem hết Season \(selectedSeasonNum)",
+                        modeValue: "unwatched"
+                    )
+                    .disabled(unwatchedCount == 0)
+                }
+
                 if request.seasons.count > 1 {
                     scopeChipButton(
                         title: "Toàn bộ Series",
@@ -535,6 +573,17 @@ struct MediaJobSheetView: View {
                 }
             }
             .focusSection()
+
+            if scopeMode == "unwatched" {
+                Text(
+                    unwatchedRange.isEmpty
+                        ? "Season \(selectedSeasonNum) đã xem hết, hãy chọn mùa khác."
+                        : "Season \(selectedSeasonNum) · Tập \(unwatchedRange) (\(unwatchedEpisodes.count) tập chưa xem hoặc đang xem dở)"
+                )
+                .font(.system(size: 19, weight: .medium))
+                .foregroundColor(PFTheme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
 
             // Range input + quick presets
             if scopeMode == "range" {
@@ -731,7 +780,10 @@ struct MediaJobSheetView: View {
         }
         let sNum: Int? = (isShow && lockedEpisode == nil && scopeMode != "series") ? selectedSeasonNum : nil
         let trimmedRange = episodeRange.trimmingCharacters(in: .whitespacesAndNewlines)
-        let eRange: String? = (isShow && lockedEpisode == nil && scopeMode == "range" && !trimmedRange.isEmpty) ? trimmedRange : nil
+        var eRange: String? = (isShow && lockedEpisode == nil && scopeMode == "range" && !trimmedRange.isEmpty) ? trimmedRange : nil
+        if isShow && lockedEpisode == nil && scopeMode == "unwatched" && !unwatchedRange.isEmpty {
+            eRange = unwatchedRange
+        }
 
         do {
             let pf = try await APIClient.shared.fetchJobPreflight(
@@ -763,11 +815,17 @@ struct MediaJobSheetView: View {
             errorMessage = "Vui lòng nhập số tập hoặc khoảng tập (ví dụ: 1-1 hoặc 1-5)"
             return
         }
+        if isShow && lockedEpisode == nil && scopeMode == "unwatched" && unwatchedRange.isEmpty {
+            errorMessage = "Season \(selectedSeasonNum) đã xem hết, không còn tập chưa xem"
+            return
+        }
 
         submitting = true
         defer { submitting = false }
 
-        let resolvedScope: String = lockedEpisode != nil ? "episode" : (isShow ? scopeMode : "movie")
+        let resolvedScope: String = lockedEpisode != nil
+            ? "episode"
+            : (isShow ? (scopeMode == "unwatched" ? "range" : scopeMode) : "movie")
 
         var payload: [String: Any] = [
             "server_id": request.source.serverId,
@@ -789,6 +847,9 @@ struct MediaJobSheetView: View {
             } else if scopeMode == "range" {
                 payload["season_num"] = selectedSeasonNum
                 payload["episode_range"] = trimmedRange
+            } else if scopeMode == "unwatched" {
+                payload["season_num"] = selectedSeasonNum
+                payload["episode_range"] = unwatchedRange
             }
         }
 
