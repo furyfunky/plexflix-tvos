@@ -539,6 +539,17 @@ final class APIClient {
         return (text, isComplete, isPartial, winEnd)
     }
 
+    /// Chinese + pinyin + Vietnamese cues. The server answers with the part around `start` first and says
+    /// `complete: false` until the whole film has been read.
+    func fetchDualSubtitle(path: String, start: Double, hlsSessionId: String) async throws -> DualSubResponse {
+        let sep = path.contains("?") ? "&" : "?"
+        var full = "\(path)\(sep)start=\(Int(max(0.0, start)))"
+        if !hlsSessionId.isEmpty {
+            full += "&hls=\(hlsSessionId)"
+        }
+        return try await request(full, timeout: 30)
+    }
+
     func fetchSubtitleBitmap(pathOrURL: String, since: Int = 0) async throws -> BitmapSubtitleResponse {
         var resolvedPath = pathOrURL
         if since > 0 {

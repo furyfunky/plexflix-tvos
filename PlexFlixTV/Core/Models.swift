@@ -1116,6 +1116,20 @@ struct SubtitleStreamInfo: Codable, Hashable, Identifiable {
     }
 }
 
+/// Chinese + Vietnamese text pair of one media version; missing when the option must not be offered.
+struct DualSubInfo: Codable, Hashable {
+    let label: String
+    let zhId: String
+    let viId: String
+    let url: String
+
+    enum CodingKeys: String, CodingKey {
+        case label, url
+        case zhId = "zh_id"
+        case viId = "vi_id"
+    }
+}
+
 struct MediaVersionInfo: Codable, Hashable, Identifiable {
     var id: String { "\(mediaId):\(partId)" }
     let mediaId: String
@@ -1140,6 +1154,7 @@ struct MediaVersionInfo: Codable, Hashable, Identifiable {
     let videoStreams: [VideoStreamInfo]
     let audioStreams: [AudioStreamInfo]
     let subtitleStreams: [SubtitleStreamInfo]
+    let dualSub: DualSubInfo?
 
     enum CodingKeys: String, CodingKey {
         case mediaId = "media_id"
@@ -1161,6 +1176,7 @@ struct MediaVersionInfo: Codable, Hashable, Identifiable {
         case videoStreams = "video_streams"
         case audioStreams = "audio_streams"
         case subtitleStreams = "subtitle_streams"
+        case dualSub = "dual_sub"
     }
 
     init(from decoder: Decoder) throws {
@@ -1187,6 +1203,7 @@ struct MediaVersionInfo: Codable, Hashable, Identifiable {
         videoStreams = (try? c.decode([VideoStreamInfo].self, forKey: .videoStreams)) ?? []
         audioStreams = (try? c.decode([AudioStreamInfo].self, forKey: .audioStreams)) ?? []
         subtitleStreams = (try? c.decode([SubtitleStreamInfo].self, forKey: .subtitleStreams)) ?? []
+        dualSub = try? c.decode(DualSubInfo.self, forKey: .dualSub)
     }
 
     var videoHeightEstimate: Int {
@@ -1269,6 +1286,7 @@ struct SavedTrackPrefs: Codable, Hashable {
     var subLang: String
     var subTitleHint: String
     var subForced: Bool
+    var subDual: Bool
 
     enum CodingKeys: String, CodingKey {
         case scopeKey = "scope_key"
@@ -1281,6 +1299,7 @@ struct SavedTrackPrefs: Codable, Hashable {
         case subLang = "sub_lang"
         case subTitleHint = "sub_title_hint"
         case subForced = "sub_forced"
+        case subDual = "sub_dual"
     }
 
     init(from decoder: Decoder) throws {
@@ -1295,6 +1314,7 @@ struct SavedTrackPrefs: Codable, Hashable {
         subLang = (try? c.decode(String.self, forKey: .subLang)) ?? ""
         subTitleHint = (try? c.decode(String.self, forKey: .subTitleHint)) ?? ""
         subForced = (try? c.decode(FlexBool.self, forKey: .subForced))?.value ?? false
+        subDual = (try? c.decode(FlexBool.self, forKey: .subDual))?.value ?? false
     }
 }
 

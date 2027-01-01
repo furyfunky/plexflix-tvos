@@ -12,6 +12,7 @@
   - Tạm dừng **không làm tối màn hình**, tua nhanh khi đang phát không hiện thanh tiến độ che chữ, tua từng bước kèm **ảnh xem trước 10 giây** khi tạm dừng.
   - Bấm **Xuống** mở thanh menu kính mờ (`Phụ đề` tự focus), tuỳ chỉnh **vị trí phụ đề sát đáy 1%** (nằm gọn dưới viền đen 2.40:1 / dưới phụ đề cứng tiếng Trung), cỡ chữ, màu, nền, viền, **lệch giờ ±0.5s / ±0.1s** trực tiếp không cần tải lại phim.
   - Tự chọn & nhớ Audio/Phụ đề theo bộ phim (`/api/track-prefs`), Skip Intro/Credits, đếm ngược 10s tập tiếp theo, đồng bộ tiến độ 2 chiều về Plex, Stats for Nerds.
+- **Đa phụ đề Trung + Pinyin + Việt:** phim có cả phụ đề tiếng Trung và tiếng Việt (dạng chữ) có thêm lựa chọn này trong menu `Phụ đề`: chữ Trung ở trên, pinyin ngay dưới từng từ, tiếng Việt ở dòng cuối; dùng chung vị trí, cỡ chữ, màu, nền, viền và lệch giờ đã chỉnh.
 - **Đầy đủ Studio NAS & Ser7 GPU ngay trên TV:** Tải phim về `Funky_NAS`, tạo Thuyết minh Việt trên `Ser7 2× RTX 5060 Ti` (có nút thử Tập 1 kiểm giọng trước), theo dõi tiến độ & log trong **Trung tâm Tác vụ**.
 
 ## Build `.ipa` miễn phí (0đ, không cần máy Mac)

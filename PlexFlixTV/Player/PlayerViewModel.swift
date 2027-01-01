@@ -54,6 +54,7 @@ private struct EffectiveTrackPrefs {
     var subLang: String = ""
     var subTitleHint: String = ""
     var subForced: Bool = false
+    var subDual: Bool = false
 
     init() {}
 
@@ -68,6 +69,7 @@ private struct EffectiveTrackPrefs {
         self.subLang = saved.subLang
         self.subTitleHint = saved.subTitleHint
         self.subForced = saved.subForced
+        self.subDual = saved.subDual
     }
 }
 
@@ -124,6 +126,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
     @Published var activeVersionIndex: Int = 0
     @Published var activeSubtitleText: String? = nil
     @Published var activeBitmapSubtitle: ActiveBitmapSubtitle? = nil
+    @Published var activeDualCue: DualSubCue? = nil
     @Published var displayMode: PlaybackDisplayMode = .autoMatch
 
     @Published var isPlaying: Bool = true
@@ -188,6 +191,17 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
 
     var subtitleStreams: [SubtitleStreamInfo] {
         currentVersion?.subtitleStreams ?? []
+    }
+
+    /// Chinese + pinyin + Vietnamese on screen together; nil when this version lacks one of the two languages.
+    static let dualSubtitleKey = "dual"
+
+    var dualSub: DualSubInfo? {
+        currentVersion?.dualSub
+    }
+
+    var isDualSubtitleSelected: Bool {
+        selectedSubtitleKey == Self.dualSubtitleKey
     }
 
     var is4KContent: Bool {
@@ -304,6 +318,8 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
     private var bitmapDecodedCache: (index: Int, image: UIImage)? = nil
     private var bitmapPartialWindowStartSec: Double = 0.0
     private var bitmapPartialWindowEndSec: Double = 0.0
+    private var dualCues: [DualSubCue] = []
+    private var dualCompleteStore: (url: String, cues: [DualSubCue])? = nil
     private var activeSubtitleOptionForPartialRefresh: ResolvedSubtitleOption? = nil
     private var lastPartialRefreshTargetSec: Double = -999.0
     private var pendingAttachStartSec: Double? = nil
@@ -487,8 +503,16 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
     private func preferredSubStreamIdForAppleHLS(for version: MediaVersionInfo?) -> String {
         guard let streams = version?.subtitleStreams, !streams.isEmpty else { return "" }
         let wantedKeys = [pendingSubtitleKey, didUserPickSubManually ? selectedSubtitleKey : nil].compactMap { $0 }
+        // Both tracks of the Chinese + Vietnamese pair (comma separated), as far as they are inside the file
+        let dualIds: String = {
+            guard let dual = version?.dualSub else { return "" }
+            return [dual.zhId, dual.viId]
+                .filter { id in streams.contains { $0.id == id && !$0.external } }
+                .joined(separator: ",")
+        }()
         for wanted in wantedKeys {
             if wanted == "off" { return "" }
+            if wanted == Self.dualSubtitleKey && !dualIds.isEmpty { return dualIds }
             let wantedStreamId = wanted.contains(":") ? String(wanted.split(separator: ":").last ?? "") : ""
             if !wantedStreamId.isEmpty,
                let matched = streams.first(where: { $0.id == wantedStreamId && !$0.external }) {
@@ -498,6 +522,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         let prefs = trackPrefsMemory
         if prefs.subSet {
             if prefs.subDisabled { return "" }
+            if wantedKeys.isEmpty && prefs.subDual && !dualIds.isEmpty { return dualIds }
             var bestStream: SubtitleStreamInfo?
             var bestScore = 0
             for cand in streams where !cand.external {
@@ -548,6 +573,12 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         lastPartialRefreshTargetSec = -999.0
         activeSubtitleText = nil
         activeBitmapSubtitle = nil
+        clearDualSubtitle()
+    }
+
+    private func clearDualSubtitle() {
+        dualCues = []
+        if activeDualCue != nil { activeDualCue = nil }
     }
 
     private func stopCurrentAppleHLSSession() {
@@ -2020,6 +2051,14 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         guard selectedSubtitleKey != "off" else {
             if activeSubtitleText != nil { activeSubtitleText = nil }
             if activeBitmapSubtitle != nil { activeBitmapSubtitle = nil }
+            if activeDualCue != nil { activeDualCue = nil }
+            return
+        }
+
+        // 0. Chinese + pinyin + Vietnamese (always in absolute source-movie time)
+        if isDualSubtitleSelected {
+            let next = DualSubTimeline.cue(in: dualCues, at: currentTimeSec - subOffsetSec)
+            if activeDualCue != next { activeDualCue = next }
             return
         }
 
@@ -2140,6 +2179,10 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
                 rebuildResolvedTrackLists()
                 return
             }
+            if wanted == Self.dualSubtitleKey, dualSub != nil {
+                startDualSubtitle()
+                return
+            }
             let wantedStreamId = wanted.contains(":") ? String(wanted.split(separator: ":").last ?? "") : ""
             if let matched = resolvedSubtitleTracks.first(where: { $0.id == wanted })
                 ?? resolvedSubtitleTracks.first(where: { !wantedStreamId.isEmpty && $0.plexStream?.id == wantedStreamId }) {
@@ -2157,6 +2200,10 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
                 selectedSubtitleKey = "off"
                 clearAppleSubtitleState()
                 rebuildResolvedTrackLists()
+                return
+            }
+            if prefs.subDual, dualSub != nil {
+                startDualSubtitle()
                 return
             }
             if let bestSaved = bestSavedSubtitleOption(in: resolvedSubtitleTracks, prefs: prefs) {
@@ -2196,6 +2243,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             activeSubtitleText = nil
             activeBitmapSubtitle = nil
             lastPartialRefreshTargetSec = -999.0
+            clearDualSubtitle()
         }
         activeSubtitleOptionForPartialRefresh = option
 
@@ -2301,6 +2349,92 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             }
             self?.vttPollTask = nil
         }
+    }
+
+    private func startDualSubtitle() {
+        selectedSubtitleKey = Self.dualSubtitleKey
+        rebuildResolvedTrackLists()
+        loadDualSubtitle()
+    }
+
+    /// Cues around the current position arrive first; the rest of the film follows in the background.
+    private func loadDualSubtitle() {
+        guard let dual = dualSub else { return }
+        vttPollTask?.cancel()
+        vttPollTask = nil
+        activeSubtitleOptionForPartialRefresh = nil
+        activeSubtitleText = nil
+        activeBitmapSubtitle = nil
+        // Seeking can restart the stream: a film that was read to the end is not asked for again
+        if let store = dualCompleteStore, store.url == dual.url {
+            dualCues = store.cues
+            updateActiveVTTSubtitle()
+            return
+        }
+
+        let expectedGen = streamGeneration
+        vttPollTask = Task { [weak self] in
+            var failures = 0
+            var polls = 0
+            while true {
+                guard let self, self.isDualLoadCurrent(expectedGen) else { return }
+                var windowStart = 0.0
+                var windowEnd = Double.greatestFiniteMagnitude
+                do {
+                    let res = try await APIClient.shared.fetchDualSubtitle(
+                        path: dual.url,
+                        start: self.currentTimeSec,
+                        hlsSessionId: self.appleHLSSessionId ?? ""
+                    )
+                    guard self.isDualLoadCurrent(expectedGen) else { return }
+                    if res.ok {
+                        failures = 0
+                        self.dualCues = res.cues ?? []
+                        self.updateActiveVTTSubtitle()
+                        if res.complete == true {
+                            self.dualCompleteStore = (dual.url, self.dualCues)
+                            self.vttPollTask = nil
+                            return
+                        }
+                        windowStart = res.windowStart ?? 0.0
+                        windowEnd = res.windowEnd ?? 0.0
+                    } else {
+                        failures += 1
+                    }
+                } catch {
+                    failures += 1
+                }
+                guard self.isDualLoadCurrent(expectedGen) else { return }
+                if failures >= 3 {
+                    self.vttPollTask = nil
+                    self.fallBackFromDualSubtitle(dual)
+                    return
+                }
+
+                // Ask again after a few seconds, or right away when the viewer jumped to a part that isn't loaded
+                polls += 1
+                let halfSeconds = polls < 5 ? 6 : 12
+                for step in 0..<halfSeconds {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard self.isDualLoadCurrent(expectedGen) else { return }
+                    let pos = self.currentTimeSec
+                    if step > 1, failures == 0, pos < windowStart - 1.0 || pos > windowEnd - 5.0 { break }
+                }
+            }
+        }
+    }
+
+    private func isDualLoadCurrent(_ generation: Int) -> Bool {
+        !Task.isCancelled && !isStoppedOrExited && streamGeneration == generation && isDualSubtitleSelected
+    }
+
+    /// The pair could not be read: keep the film watchable with the plain Vietnamese subtitle (the choice stays saved).
+    private func fallBackFromDualSubtitle(_ dual: DualSubInfo) {
+        showPlayerToast("Chưa tải được đa phụ đề — dùng tạm phụ đề tiếng Việt")
+        guard let vi = resolvedSubtitleTracks.first(where: { $0.plexStream?.id == dual.viId }) else { return }
+        selectedSubtitleKey = vi.id
+        rebuildResolvedTrackLists()
+        loadAppleNativeSubtitle(for: vi)
     }
 
     private func loadAppleNativeBitmapSubtitle(
@@ -2555,6 +2689,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         trackPrefsMemory.subLang = ""
         trackPrefsMemory.subTitleHint = ""
         trackPrefsMemory.subForced = false
+        trackPrefsMemory.subDual = false
 
         persistTrackPrefs([
             "sub_set": true,
@@ -2562,7 +2697,8 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             "sub_stream_id": "0",
             "sub_lang": "",
             "sub_title_hint": "",
-            "sub_forced": false
+            "sub_forced": false,
+            "sub_dual": false
         ])
     }
 
@@ -2580,6 +2716,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         trackPrefsMemory.subLang = lang
         trackPrefsMemory.subTitleHint = titleHint
         trackPrefsMemory.subForced = option.isForced
+        trackPrefsMemory.subDual = false
 
         persistTrackPrefs([
             "sub_set": true,
@@ -2587,11 +2724,48 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             "sub_stream_id": stream?.id ?? "",
             "sub_lang": lang,
             "sub_title_hint": titleHint,
-            "sub_forced": option.isForced
+            "sub_forced": option.isForced,
+            "sub_dual": false
         ])
 
         rebuildResolvedTrackLists()
         loadAppleNativeSubtitle(for: option)
+    }
+
+    /// Chinese + pinyin + Vietnamese. The Vietnamese track is saved with it: episodes without a Chinese
+    /// track (and apps that don't know the option) continue with that one.
+    func selectDualSubtitle() {
+        guard let dual = dualSub else { return }
+        didUserPickSubManually = true
+        pendingSubtitleKey = nil
+
+        let vi = resolvedSubtitleTracks.first(where: { $0.plexStream?.id == dual.viId })
+        let stream = vi?.plexStream
+        let lang = stream.map { !$0.languageCode.isEmpty ? $0.languageCode : ($0.languageTag ?? $0.language) } ?? "vie"
+        let titleHint = stream.map { !$0.displayTitle.isEmpty ? $0.displayTitle : $0.title } ?? ""
+        let forced = vi?.isForced ?? false
+
+        trackPrefsMemory.subSet = true
+        trackPrefsMemory.subDisabled = false
+        trackPrefsMemory.subLang = lang
+        trackPrefsMemory.subTitleHint = titleHint
+        trackPrefsMemory.subForced = forced
+        trackPrefsMemory.subDual = true
+
+        persistTrackPrefs([
+            "sub_set": true,
+            "sub_disabled": false,
+            "sub_stream_id": dual.viId,
+            "sub_lang": lang,
+            "sub_title_hint": titleHint,
+            "sub_forced": forced,
+            "sub_dual": true
+        ])
+
+        startDualSubtitle()
+        if dualCues.isEmpty {
+            showPlayerToast("Đang chuẩn bị đa phụ đề…")
+        }
     }
 
     private func persistTrackPrefs(_ updates: [String: Any]) {

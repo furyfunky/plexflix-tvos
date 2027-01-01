@@ -380,11 +380,21 @@ struct PlayerScreenView: View {
                 .ignoresSafeArea()
                 .zIndex(4)
             }
+            // Chinese words + pinyin + Vietnamese (the style screen shows a sample while nobody is talking)
+            if let dualCue = vm.activeDualCue ?? (vm.showSubtitleStyleOverlay && vm.isDualSubtitleSelected ? DualSubCue.sample : nil) {
+                DualSubtitleOverlayView(
+                    cue: dualCue,
+                    style: vm.subStyle,
+                    hudLiftPct: vm.currentSubtitleHudLiftPct
+                )
+                .ignoresSafeArea()
+                .zIndex(4)
+            }
             let displaySubText: String? = {
                 if let active = vm.activeSubtitleText, !active.isEmpty {
                     return active
                 }
-                if vm.showSubtitleStyleOverlay && vm.activeBitmapSubtitle == nil {
+                if vm.showSubtitleStyleOverlay && vm.activeBitmapSubtitle == nil && !vm.isDualSubtitleSelected {
                     return "Phụ đề xem trước · PlexFlix Cinema"
                 }
                 return nil
@@ -1427,6 +1437,11 @@ private struct SubtitlePickerOverlay: View {
                     .buttonStyle(CinemaGlassButtonStyle(isSelected: vm.selectedSubtitleKey == "off", cornerRadius: 14, horizontalPadding: 24, verticalPadding: 16))
                     .focused($initialFocus, equals: "off")
 
+                    // Chinese + pinyin + Vietnamese together (only when the film has both languages as text)
+                    if let dual = vm.dualSub {
+                        dualSubtitleButton(dual)
+                    }
+
                     if vm.resolvedSubtitleTracks.isEmpty {
                         Text("Không tìm thấy luồng phụ đề nào trong tệp media này.")
                             .font(.system(size: 21))
@@ -1471,6 +1486,36 @@ private struct SubtitlePickerOverlay: View {
                 initialFocus = "customizer"
             }
         }
+    }
+
+    private func dualSubtitleButton(_ dual: DualSubInfo) -> some View {
+        let isActive = vm.isDualSubtitleSelected
+        return Button {
+            vm.selectDualSubtitle()
+            onClose()
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 24))
+                    .foregroundColor(isActive ? PFTheme.green : PFTheme.textDim)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(dual.label)
+                        .font(.system(size: 23, weight: .bold))
+                    Text("Chữ Trung, pinyin ngay dưới từng từ, tiếng Việt ở dòng cuối")
+                        .font(.system(size: 18, weight: .medium))
+                        .opacity(0.78)
+                }
+                Spacer()
+                Text("中 · Việt")
+                    .font(.system(size: 17, weight: .bold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(CinemaGlassButtonStyle(isSelected: isActive, cornerRadius: 14, horizontalPadding: 24, verticalPadding: 16))
+        .focused($initialFocus, equals: PlayerViewModel.dualSubtitleKey)
     }
 }
 
