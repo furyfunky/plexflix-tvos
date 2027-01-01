@@ -644,12 +644,12 @@ struct PlayerScreenView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
-                if vm.isPlaying {
-                    vm.togglePlayPause()
-                }
+                vm.appDidEnterBackground()
                 UIApplication.shared.isIdleTimerDisabled = false
             } else if phase == .active {
-                vm.refreshIdleTimer()
+                vm.appDidBecomeActive()
+            } else {
+                vm.appDidResignActive()
             }
         }
         .onDisappear {

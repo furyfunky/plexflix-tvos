@@ -44,11 +44,12 @@ protocol AppleNativePlayerDelegate: AnyObject {
     func applePlayerDidStall()
     func applePlayerDidReachEOF()
     func applePlayerDidFail(message: String)
+    func applePlayerLog(event: String, detail: String)
 }
 
 // MARK: - Native tvOS AVPlayerViewController Wrapper (Zero-Control Overlay, Full Match Content & Hardware Sync)
 
-final class AppleNativePlayerViewController: UIViewController {
+final class AppleNativePlayerViewController: UIViewController, DisplayModeClient {
     weak var delegate: AppleNativePlayerDelegate?
 
     private let player = AVPlayer()
@@ -60,7 +61,6 @@ final class AppleNativePlayerViewController: UIViewController {
     private var failObserver: NSObjectProtocol?
     private var stallObserver: NSObjectProtocol?
     private var audioRouteObserver: NSObjectProtocol?
-    private var displayCriteriaFallbackTask: Task<Void, Never>?
 
     private var desiredSpeed: Float = 1.0
     private var matchContentEnabled: Bool = true
@@ -68,11 +68,41 @@ final class AppleNativePlayerViewController: UIViewController {
     private var isCurrentItemHLS: Bool = false
     private var isShutDown: Bool = false
     private var isLoadingNewItem: Bool = false
-    private var isUserPaused: Bool = false
+    private(set) var isUserPaused: Bool = false
     private var didReportReadyForCurrentItem: Bool = false
     private var lastDetectedWidth: Int = 0
     private var lastDetectedHeight: Int = 0
     private var lastDetectedFPS: Double = 0
+
+    /// What is on screen, kept so the stream can be opened again after the TV has changed mode.
+    private struct Source {
+        let url: URL
+        let headers: [String: String]
+        let isHLS: Bool
+        let contentKey: String
+    }
+
+    /// What a stream says it needs from the TV.
+    private enum Needs {
+        case criteria(AVDisplayCriteria)
+        case notSaid
+        case unreadable
+    }
+
+    private let display = DisplayModeCoordinator.shared
+    private var source: Source?
+    private var prepareTask: Task<Void, Never>?
+    private var displayLogTask: Task<Void, Never>?
+    private var isPreparing: Bool = false        // the TV is moving to the film's mode; there is no item yet
+    private var isHeldForDisplay: Bool = false   // the TV left the film's mode while the film was open
+    private var isAway: Bool = false             // the app has been in the background since the item was opened
+    private var resumeAtSec: Double = 0.0        // where the next item starts while one of these three is true
+    private var reopenedAt: [CFTimeInterval] = []
+    private var undescribedKey: String = ""      // a stream that does not say what it needs from the TV
+
+    private var isWaitingForDisplay: Bool { isPreparing || isHeldForDisplay || isAway }
+    /// Waiting for the TV or still on the way to the starting point: the player itself is silent about play and pause.
+    private var isOpening: Bool { isWaitingForDisplay || pendingDirectStartSec > 0.5 }
 
     // Refresh rate the Apple TV is actually sending to the TV (24/25/50/60 Hz), from a display link.
     private var refreshLink: CADisplayLink?
@@ -88,16 +118,15 @@ final class AppleNativePlayerViewController: UIViewController {
         view.backgroundColor = .black
         view.isUserInteractionEnabled = false
 
-        configureAudioSession()
-
         player.automaticallyWaitsToMinimizeStalling = true
         player.preventsDisplaySleepDuringVideoPlayback = true
 
         playerVC.player = player
         playerVC.showsPlaybackControls = false
-        playerVC.appliesPreferredDisplayCriteriaAutomatically = matchContentEnabled
+        playerVC.appliesPreferredDisplayCriteriaAutomatically = false // DisplayModeCoordinator does it
         playerVC.videoGravity = .resizeAspect
 
+        display.client = self
         startRefreshProbe()
 
         addChild(playerVC)
@@ -134,7 +163,7 @@ final class AppleNativePlayerViewController: UIViewController {
         let interval = CMTime(value: 1, timescale: 20) // 20Hz for smooth scrub bar & crisp subtitle timing
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
             MainActor.assumeIsolated {
-                guard let self, !self.isShutDown else { return }
+                guard let self, !self.isShutDown, !self.isOpening else { return }
                 let sec = CMTimeGetSeconds(cmTime)
                 guard sec.isFinite && sec >= 0 else { return }
                 let bufEnd = self.currentBufferedEndSec()
@@ -148,11 +177,13 @@ final class AppleNativePlayerViewController: UIViewController {
                 guard let self, !self.isShutDown else { return }
                 switch pl.timeControlStatus {
                 case .playing:
+                    if self.isLoadingNewItem && self.display.hasTrace { self.display.note("playing") }
                     self.isLoadingNewItem = false
                     self.isUserPaused = false
                     self.delegate?.applePlayerDidChangeBuffering(false)
                     self.delegate?.applePlayerDidChangePlayState(true)
                 case .paused:
+                    if self.isWaitingForDisplay && !self.isUserPaused { break } // stopped for the TV, not by the viewer
                     self.delegate?.applePlayerDidChangeBuffering(false)
                     // Avoid false pause HUD flashes while AVPlayer replaces items during initial start or seek
                     if !self.isLoadingNewItem || self.isUserPaused {
@@ -170,17 +201,27 @@ final class AppleNativePlayerViewController: UIViewController {
             forName: AVAudioSession.routeChangeNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+            let before = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)
+                .map(Self.describe) ?? "?"
             Task { @MainActor [weak self] in
                 guard let self, !self.isShutDown else { return }
-                self.configureAudioSession()
+                let now = Self.describe(AVAudioSession.sharedInstance().currentRoute)
+                if now != before {
+                    self.delegate?.applePlayerLog(event: "sound_route", detail: "reason=\(reason) \(before) -> \(now) "
+                        + String(format: "raw=%.1f ", self.positionSec) + self.displayAndAudioRouteSummary())
+                }
+                if !self.isWaitingForDisplay { self.configureAudioSession() }
             }
         }
     }
 
+    nonisolated private static func describe(_ route: AVAudioSessionRouteDescription) -> String {
+        route.outputs.isEmpty ? "none" : route.outputs.map { "\($0.portType.rawValue):\($0.channels?.count ?? 0)ch" }.joined(separator: "+")
+    }
+
     private func clearItemObservers() {
-        displayCriteriaFallbackTask?.cancel()
-        displayCriteriaFallbackTask = nil
         itemStatusObserver?.invalidate()
         itemStatusObserver = nil
         if let endObs = endObserver {
@@ -199,38 +240,138 @@ final class AppleNativePlayerViewController: UIViewController {
 
     // MARK: - Public Playback Controls
 
+    /// - Parameters:
+    ///   - contentKey: the same for every stream of one file, so that jumping around in it never waits for the TV.
+    ///   - keepPauseState: leave a paused film paused instead of starting it.
     func loadURL(
         _ url: URL,
         startSeconds: Double,
         headers: [String: String] = [:],
         isHLS: Bool,
-        initialInSessionSeekSec: Double = 0.0
+        initialInSessionSeekSec: Double = 0.0,
+        contentKey: String,
+        keepPauseState: Bool = false
     ) {
         guard !isShutDown else { return }
+        open(Source(url: url, headers: headers, isHLS: isHLS, contentKey: contentKey),
+             at: max(0.0, isHLS ? initialInSessionSeekSec : startSeconds),
+             keepPauseState: keepPauseState)
+    }
+
+    /// A new stream is on its way: whatever is on screen now is not opened again.
+    /// - Parameter refreshRate: when known, the TV moves to it while the server is still opening the stream.
+    func expectStream(contentKey: String, refreshRate: Double?) {
+        guard !isShutDown else { return }
+        source = nil
+        if let refreshRate, matchContentEnabled, let window = view.window {
+            display.preset(refreshRate: refreshRate, key: contentKey, in: window)
+        }
+    }
+
+    private func open(_ src: Source, at begin: Double, keepPauseState: Bool) {
+        prepareTask?.cancel()
         clearItemObservers()
-        configureAudioSession()
+        source = src
+        resumeAtSec = begin
+        pendingDirectStartSec = 0.0
         didReportReadyForCurrentItem = false
         lastDetectedFPS = 0
         isLoadingNewItem = true
-        isUserPaused = false
-        isCurrentItemHLS = isHLS
-        pendingDirectStartSec = isHLS ? max(0.0, initialInSessionSeekSec) : max(0.0, startSeconds)
-
-        // Apply display criteria mode BEFORE replacing AVPlayerItem so tvOS negotiates Match Frame Rate / HDR cleanly at load
-        playerVC.appliesPreferredDisplayCriteriaAutomatically = matchContentEnabled
-        if !matchContentEnabled {
-            view.window?.avDisplayManager.preferredDisplayCriteria = nil
+        if !keepPauseState { isUserPaused = false }
+        isHeldForDisplay = false
+        isPreparing = false
+        isAway = UIApplication.shared.applicationState == .background
+        if isAway { return } // appDidReturn opens it
+        if matchContentEnabled ? display.isReady(for: src.contentKey) : !display.isUnsettled {
+            startItem(makeAsset(src), of: src)
+            return
         }
+        isPreparing = true
+        player.pause()
+        prepareTask = Task { [weak self] in
+            guard let asset = await self?.matchDisplay(to: src), let self, !Task.isCancelled, !self.isShutDown else { return }
+            self.startItem(asset, of: src)
+        }
+    }
 
+    private func makeAsset(_ src: Source) -> AVURLAsset {
         var options: [String: Any] = [
             AVURLAssetPreferPreciseDurationAndTimingKey: true
         ]
-        if !headers.isEmpty {
-            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+        if !src.headers.isEmpty {
+            options["AVURLAssetHTTPHeaderFieldsKey"] = src.headers
         }
-        let asset = AVURLAsset(url: url, options: options)
+        return AVURLAsset(url: src.url, options: options)
+    }
+
+    /// Moves the TV to the film's own refresh rate and range, and waits until picture and sound have settled there.
+    /// The player item is made afterwards: one that lives through the switch can keep picture and sound apart.
+    private func matchDisplay(to src: Source) async -> AVURLAsset {
+        var tries = 0
+        while view.window == nil, tries < 20, !Task.isCancelled {
+            tries += 1
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let asset = makeAsset(src)
+        let switches = display.switchCount
+        guard matchContentEnabled, let window = view.window else {
+            playerVC.appliesPreferredDisplayCriteriaAutomatically = false
+            await display.settle()
+            return asset
+        }
+        let answer = src.contentKey == undescribedKey ? Needs.notSaid : await needs(of: asset)
+        if Task.isCancelled { return asset }
+        switch answer {
+        case .criteria(let criteria):
+            playerVC.appliesPreferredDisplayCriteriaAutomatically = false
+            await display.match(criteria, key: src.contentKey, in: window)
+        case .notSaid: // AVKit gets to decide
+            undescribedKey = src.contentKey
+            display.note("no criteria")
+            await display.settle()
+            playerVC.appliesPreferredDisplayCriteriaAutomatically = true
+        case .unreadable: // most likely a stream the server has dropped: the item says so at once, no need to wait
+            display.note("unreadable")
+            playerVC.appliesPreferredDisplayCriteriaAutomatically = !display.isUnsettled
+            return makeAsset(src)
+        }
+        return src.isHLS && display.switchCount != switches ? makeAsset(src) : asset
+    }
+
+    private func needs(of asset: AVURLAsset) async -> Needs {
+        final class Answer {
+            var needs: Needs?
+        }
+        let answer = Answer()
+        let loading = Task { @MainActor in
+            do {
+                let criteria: AVDisplayCriteria? = try await asset.load(.preferredDisplayCriteria)
+                answer.needs = criteria.map { .criteria($0) } ?? .notSaid
+            } catch {
+                answer.needs = .unreadable
+            }
+        }
+        // The item needs the same data, so waiting for it costs nothing.
+        let deadline = CACurrentMediaTime() + 12.0
+        while answer.needs == nil, CACurrentMediaTime() < deadline, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        if answer.needs == nil { loading.cancel() }
+        return answer.needs ?? .unreadable
+    }
+
+    private func startItem(_ asset: AVURLAsset, of src: Source) {
+        isPreparing = false
+        // Made before the TV is ready? Then it only shows whether the stream is alive; displayModeSettled opens it again.
+        isHeldForDisplay = display.isUnsettled
+        if isHeldForDisplay { display.callClientWhenSettled() }
+        isLoadingNewItem = true
+        isCurrentItemHLS = src.isHLS
+        pendingDirectStartSec = resumeAtSec
+        if !isHeldForDisplay { configureAudioSession() }
+
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = isHLS ? 40.0 : 20.0
+        item.preferredForwardBufferDuration = src.isHLS ? 40.0 : 20.0
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
 
         itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
@@ -284,10 +425,87 @@ final class AppleNativePlayerViewController: UIViewController {
             }
         }
 
+        if display.hasTrace { display.note(isHeldForDisplay ? "item held" : "item") }
         player.replaceCurrentItem(with: item)
-        if pendingDirectStartSec <= 0.5 {
-            player.rate = desiredSpeed
+        startClock()
+        logDisplaySoon()
+    }
+
+    /// The only way to start playing: never while the TV changes mode, nor before the starting point is reached.
+    private func startClock() {
+        guard !isShutDown, !isUserPaused, !isOpening else { return }
+        player.rate = desiredSpeed
+    }
+
+    // MARK: - The TV changes mode, the app leaves and comes back
+
+    func displayModeSwitchStarted() {
+        guard !isShutDown, !isWaitingForDisplay, player.currentItem != nil else { return }
+        resumeAtSec = positionSec
+        isHeldForDisplay = true
+        player.pause()
+    }
+
+    func displayModeSettled() {
+        guard !isShutDown, isHeldForDisplay, !isAway, let source else { return }
+        let now = CACurrentMediaTime()
+        reopenedAt = reopenedAt.filter { now - $0 < 60.0 }
+        guard reopenedAt.count < 3 else { // a TV that keeps changing must not keep the film from playing
+            isHeldForDisplay = false
+            startClock()
+            return
         }
+        reopenedAt.append(now)
+        display.note("reopen")
+        open(source, at: resumeAtSec, keepPauseState: true)
+    }
+
+    /// tvOS now returns the TV to the Home Screen's mode and closes the sound output: this item has had its day.
+    func appDidLeave() {
+        guard !isShutDown else { return }
+        if !isWaitingForDisplay { resumeAtSec = positionSec }
+        prepareTask?.cancel()
+        clearItemObservers() // it may still fail while the network is gone
+        isPreparing = false
+        isAway = true
+        isUserPaused = true
+        player.pause()
+    }
+
+    /// - Parameter reopen: false when the caller is about to open a new stream.
+    func appDidReturn(reopen: Bool) {
+        guard !isShutDown, isAway else { return }
+        display.expectSwitch()
+        if reopen, let source {
+            open(source, at: resumeAtSec, keepPauseState: true)
+        }
+    }
+
+    /// Position in the stream, also while there is no item or it is still on the way to its starting point.
+    private var positionSec: Double {
+        if isWaitingForDisplay { return resumeAtSec }
+        if pendingDirectStartSec > 0.5 { return pendingDirectStartSec }
+        let cur = CMTimeGetSeconds(player.currentTime())
+        return cur.isFinite ? max(0.0, cur) : 0.0
+    }
+
+    /// What the TV did around this start goes to the server's log once the film has been running for a moment.
+    private func logDisplaySoon() {
+        displayLogTask?.cancel()
+        guard display.hasTrace else { return }
+        displayLogTask = Task { [weak self] in
+            for _ in 0..<12 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, !Task.isCancelled, !self.isShutDown else { return }
+                self.display.noteSound()
+            }
+            self?.logDisplay()
+        }
+    }
+
+    private func logDisplay(_ prefix: String = "") {
+        guard display.hasTrace else { return }
+        delegate?.applePlayerLog(event: "display_mode", detail: prefix + display.takeTrace())
     }
 
     private func handleItemReady(_ item: AVPlayerItem) {
@@ -299,14 +517,13 @@ final class AppleNativePlayerViewController: UIViewController {
             delegate?.applePlayerDidUpdateDuration(dur)
         }
 
-        // Extract natural video dimensions, FPS, and formatDescription asynchronously (tvOS 17 async API)
+        // Extract natural video dimensions and FPS asynchronously (tvOS 17 async API)
         let asset = item.asset
         Task { @MainActor [weak self] in
             guard let self, !self.isShutDown else { return }
             var w = 0
             var h = 0
             var fps = 0.0
-            var detectedFmtDesc: CMVideoFormatDescription? = nil
             if let tracks = try? await asset.loadTracks(withMediaType: .video), let vt = tracks.first {
                 if let size = try? await vt.load(.naturalSize) {
                     w = Int(abs(size.width).rounded())
@@ -315,96 +532,54 @@ final class AppleNativePlayerViewController: UIViewController {
                 if let rate = try? await vt.load(.nominalFrameRate), rate >= 15.0 {
                     fps = Double(rate)
                 }
-                if let descs = try? await vt.load(.formatDescriptions), let first = descs.first {
-                    detectedFmtDesc = first
-                }
             }
             guard self.player.currentItem === item, !self.isShutDown else { return }
             if w > 0 { self.lastDetectedWidth = w }
             if h > 0 { self.lastDetectedHeight = h }
             if fps >= 15.0 { self.lastDetectedFPS = fps }
             self.delegate?.applePlayerDidBecomeReady(width: w, height: h, fps: fps)
-
-            // Safety fallback: if AVPlayerViewController (embedded as child VC) didn't push preferredDisplayCriteria
-            // within 0.6s while Auto Hz is enabled, apply the track's exact native CMVideoFormatDescription directly!
-            if self.matchContentEnabled, let fmtDesc = detectedFmtDesc {
-                self.scheduleDisplayCriteriaFallback(fps: Float(self.lastDetectedFPS), formatDescription: fmtDesc)
-            } else if self.matchContentEnabled {
-                // HLS assets expose no tracks; their criteria come from FRAME-RATE/VIDEO-RANGE in the playlist.
-                self.scheduleAssetDisplayCriteriaFallback(asset)
-            }
         }
 
         if pendingDirectStartSec > 0.5 {
             let target = CMTime(seconds: pendingDirectStartSec, preferredTimescale: 1000)
-            pendingDirectStartSec = 0.0
             let tol = CMTime(seconds: isCurrentItemHLS ? 0.25 : 0.5, preferredTimescale: 1000)
             player.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, !self.isShutDown, self.player.currentItem === item else { return }
-                    if !self.isUserPaused {
-                        self.player.rate = self.desiredSpeed
-                    }
+                    self.pendingDirectStartSec = 0.0
+                    self.startClock()
                 }
             }
-        } else if !isUserPaused && player.timeControlStatus == .paused {
-            player.rate = desiredSpeed
-        }
-    }
-
-    private func scheduleDisplayCriteriaFallback(fps: Float, formatDescription: CMVideoFormatDescription) {
-        displayCriteriaFallbackTask?.cancel()
-        displayCriteriaFallbackTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 650_000_000)
-            guard let self, !Task.isCancelled, !self.isShutDown, self.matchContentEnabled else { return }
-            guard let window = self.view.window else { return }
-            let dm = window.avDisplayManager
-            guard dm.isDisplayCriteriaMatchingEnabled,
-                  !dm.isDisplayModeSwitchInProgress,
-                  dm.preferredDisplayCriteria == nil else {
-                return
-            }
-            guard fps >= 15, fps <= 120 else { return }
-            dm.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: fps, formatDescription: formatDescription)
-        }
-    }
-
-    private func scheduleAssetDisplayCriteriaFallback(_ asset: AVAsset) {
-        displayCriteriaFallbackTask?.cancel()
-        displayCriteriaFallbackTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 650_000_000)
-            guard let self, !Task.isCancelled, !self.isShutDown, self.matchContentEnabled else { return }
-            guard let window = self.view.window, self.player.currentItem?.asset === asset else { return }
-            let dm = window.avDisplayManager
-            guard dm.isDisplayCriteriaMatchingEnabled,
-                  !dm.isDisplayModeSwitchInProgress,
-                  dm.preferredDisplayCriteria == nil,
-                  let criteria = try? await asset.load(.preferredDisplayCriteria),
-                  !Task.isCancelled, !self.isShutDown,
-                  self.player.currentItem?.asset === asset,
-                  dm.preferredDisplayCriteria == nil else {
-                return
-            }
-            dm.preferredDisplayCriteria = criteria
+        } else if player.timeControlStatus == .paused {
+            startClock()
         }
     }
 
     func play() {
         guard !isShutDown else { return }
         isUserPaused = false
-        player.rate = desiredSpeed
+        if isOpening {
+            delegate?.applePlayerDidChangePlayState(true)
+            delegate?.applePlayerDidChangeBuffering(true)
+        }
+        startClock()
     }
 
     func pause() {
         guard !isShutDown else { return }
         isUserPaused = true
         isLoadingNewItem = false
+        if isOpening {
+            delegate?.applePlayerDidChangePlayState(false)
+        }
         player.pause()
     }
 
     func togglePause() {
         guard !isShutDown else { return }
-        if player.timeControlStatus == .playing || player.timeControlStatus == .waitingToPlayAtSpecifiedRate || player.rate > 0.01 {
+        let isOn = isOpening ? !isUserPaused
+            : player.timeControlStatus == .playing || player.timeControlStatus == .waitingToPlayAtSpecifiedRate || player.rate > 0.01
+        if isOn {
             pause()
         } else {
             play()
@@ -414,6 +589,14 @@ final class AppleNativePlayerViewController: UIViewController {
     func seek(to rawSeconds: Double, exact: Bool = false) {
         guard !isShutDown else { return }
         let clamped = max(0.0, rawSeconds)
+        if isWaitingForDisplay {
+            resumeAtSec = clamped
+            return
+        }
+        if isOpening, player.currentItem?.status != .readyToPlay {
+            pendingDirectStartSec = clamped
+            return
+        }
         let target = CMTime(seconds: clamped, preferredTimescale: 1000)
         let tol: CMTime
         if isCurrentItemHLS {
@@ -426,32 +609,27 @@ final class AppleNativePlayerViewController: UIViewController {
         }
         player.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { [weak self] finished in
             Task { @MainActor [weak self] in
-                guard let self, !self.isShutDown else { return }
-                if finished && !self.isUserPaused {
-                    self.player.rate = self.desiredSpeed
-                }
+                guard let self, finished else { return }
+                self.startClock()
             }
         }
     }
 
     var canMonitorPlaybackForStalls: Bool {
-        player.currentItem?.status == .readyToPlay && !isUserPaused
+        player.currentItem?.status == .readyToPlay && !isUserPaused && !isWaitingForDisplay
             && (!isLoadingNewItem || player.timeControlStatus != .paused)
     }
 
     func recoverFromStall() {
-        guard !isShutDown, !isUserPaused, player.currentItem != nil else { return }
-        player.rate = desiredSpeed
+        guard !isShutDown, !isUserPaused, !isOpening, player.currentItem != nil else { return }
+        startClock()
         let cur = CMTimeGetSeconds(player.currentTime())
         guard cur.isFinite && cur >= 0 else { return }
         let nudgeTarget = CMTime(seconds: cur + 0.15, preferredTimescale: 1000)
         let tol = CMTime(seconds: 0.5, preferredTimescale: 1000)
         player.seek(to: nudgeTarget, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, !self.isShutDown else { return }
-                if !self.isUserPaused {
-                    self.player.rate = self.desiredSpeed
-                }
+                self?.startClock()
             }
         }
     }
@@ -475,24 +653,12 @@ final class AppleNativePlayerViewController: UIViewController {
     }
 
     func setMatchContentEnabled(_ enabled: Bool) {
+        guard enabled != matchContentEnabled else { return }
         matchContentEnabled = enabled
-        playerVC.appliesPreferredDisplayCriteriaAutomatically = enabled
         if !enabled {
-            displayCriteriaFallbackTask?.cancel()
-            displayCriteriaFallbackTask = nil
-            view.window?.avDisplayManager.preferredDisplayCriteria = nil
-        } else if let item = player.currentItem, item.status == .readyToPlay {
-            let asset = item.asset
-            let fpsSnapshot = Float(lastDetectedFPS)
-            Task { @MainActor [weak self] in
-                guard let self, !self.isShutDown, self.matchContentEnabled else { return }
-                if let tracks = try? await asset.loadTracks(withMediaType: .video),
-                   let vt = tracks.first,
-                   let descs = try? await vt.load(.formatDescriptions),
-                   let first = descs.first {
-                    self.scheduleDisplayCriteriaFallback(fps: fpsSnapshot, formatDescription: first)
-                }
-            }
+            display.release()
+        } else if let source, player.currentItem != nil, !isWaitingForDisplay {
+            open(source, at: positionSec, keepPauseState: true)
         }
     }
 
@@ -608,13 +774,7 @@ final class AppleNativePlayerViewController: UIViewController {
     func displayAndAudioRouteSummary() -> String {
         let dm = view.window?.avDisplayManager
         let crit = dm?.preferredDisplayCriteria
-        // AVDisplayCriteria exposes no public getters; its description carries refresh rate and range.
-        let critStr: String
-        if let crit {
-            critStr = String(String(describing: crit).filter { !$0.isWhitespace }.prefix(140))
-        } else {
-            critStr = "none"
-        }
+        let critStr = crit.map { DisplayModeCoordinator.describe($0) } ?? "none"
         let switching = dm?.isDisplayModeSwitchInProgress ?? false
         let itemFps = player.currentItem?.tracks
             .compactMap { $0.assetTrack?.mediaType == .video ? $0.currentVideoFrameRate : nil }
@@ -624,8 +784,8 @@ final class AppleNativePlayerViewController: UIViewController {
         let portStr = port.map { "\($0.portType.rawValue):\($0.channels?.count ?? 0)ch" } ?? "none"
         // hdrOK=0 means tvOS runs SDR-only ("Enable HDR" not turned on): HDR-only streams cannot open.
         // hz = refresh rate actually sent over HDMI (24/25/50/60), hzNom = what the display link expects.
-        return String(format: "dc=%@ sw=%@ fps=%.3f hz=%.2f hzNom=%.2f hdrOK=%@ outLat=%.0fms io=%.0fms route=%@ outCh=%ld sr=%.0f",
-                      critStr, switching ? "1" : "0", itemFps, measuredRefreshHz, nominalRefreshHz,
+        return String(format: "dc=%@ sw=%@ swN=%ld fps=%.3f hz=%.2f hzNom=%.2f hdrOK=%@ outLat=%.0fms io=%.0fms route=%@ outCh=%ld sr=%.0f",
+                      critStr, switching ? "1" : "0", display.switchCount, itemFps, measuredRefreshHz, nominalRefreshHz,
                       AVPlayer.eligibleForHDRPlayback ? "1" : "0",
                       session.outputLatency * 1000.0, session.ioBufferDuration * 1000.0, portStr,
                       session.outputNumberOfChannels, session.sampleRate)
@@ -635,7 +795,10 @@ final class AppleNativePlayerViewController: UIViewController {
 
     func shutdown() {
         guard !isShutDown else { return }
+        logDisplay("closed | ")
         isShutDown = true
+        prepareTask?.cancel()
+        displayLogTask?.cancel()
         clearItemObservers()
         if let obs = timeObserver {
             player.removeTimeObserver(obs)
@@ -651,7 +814,10 @@ final class AppleNativePlayerViewController: UIViewController {
         refreshLink = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
-        view.window?.avDisplayManager.preferredDisplayCriteria = nil
+        if display.client === self {
+            display.client = nil
+            display.release()
+        }
     }
 
     // MARK: - Output refresh rate probe
@@ -667,6 +833,7 @@ final class AppleNativePlayerViewController: UIViewController {
         let frame = link.targetTimestamp - link.timestamp
         if frame > 0.004 {
             nominalRefreshHz = 1.0 / frame
+            display.noteRefresh(nominalRefreshHz)
         }
         if lastRefreshTick > 0 {
             let dt = link.timestamp - lastRefreshTick

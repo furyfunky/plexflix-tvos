@@ -417,6 +417,11 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
     private var appleAudioOffsetRestartTask: Task<Void, Never>?
     private var vttPollTask: Task<Void, Never>?
     private var idlePauseStartDate: Date?
+    private var leftAppAt: Date?      // in the background since
+    private var coveredAt: Date?      // something else is in front since: screen saver, Control Center
+    private var asleepAt: Date?       // the clock has jumped since: the Apple TV slept, perhaps without a word to the app
+    private var lastTickAt = Date()
+    private static let longAwaySec = 20.0
 
     // UserDefaults Keys (shared with SettingsView via PFPrefsKey)
     private static let udDisplayModeKey = PFPrefsKey.displayMode
@@ -757,7 +762,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             lastMediaAdvanceDate = Date()
             pendingSubtitleKey = selectedSubtitleKey
             showPlayerToast("Đang chuẩn hoá luồng phát…")
-            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
+            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true, keepPauseState: true)
             return
         }
 
@@ -768,7 +773,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             lastMediaAdvanceDate = Date()
             pendingSubtitleKey = selectedSubtitleKey
             showPlayerToast("Luồng bị gián đoạn — đang kết nối lại…")
-            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true)
+            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true, keepPauseState: true)
             return
         }
 
@@ -790,6 +795,12 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             errorMessage = "Không thể phát nguồn video này (\(message)). Hãy bấm Thử lại hoặc đổi nguồn trong Tuỳ chọn."
         }
         showTopBanner = true
+    }
+
+    func applePlayerLog(event: String, detail: String) {
+        let sid = appleHLSSessionId ?? ""
+        let rk = playbackInfo.ratingKey
+        Task { await APIClient.shared.logClientEvent(event: event, detail: detail, sessionId: sid, ratingKey: rk) }
     }
 
     private func handlePlayStateChanged(isPaused: Bool) {
@@ -890,7 +901,8 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         return true
     }
 
-    private func startStream(startSeconds: Double, keepManualAudioOrdinal: Bool = false) {
+    /// - Parameter keepPauseState: a paused film is opened again but stays paused.
+    private func startStream(startSeconds: Double, keepManualAudioOrdinal: Bool = false, keepPauseState: Bool = false) {
         if redirectIfHDRUnavailable() {
             return
         }
@@ -901,6 +913,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
 
         streamGeneration += 1
         let gen = streamGeneration
+        let staysPaused = keepPauseState && appleController?.isUserPaused == true
 
         cancelSeekTasks()
         clearAppleSubtitleState()
@@ -917,8 +930,8 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         dismissedMarkerIds = []
         bufferingDelayTask?.cancel()
         isBuffering = false
-        wasUserPaused = false
-        isPlaying = true
+        wasUserPaused = staysPaused
+        isPlaying = !staysPaused
         lastMediaAdvanceDate = Date()
         lastObservedMediaSec = -1.0
         durationSec = max(1.0, Double(playbackInfo.durationMs) / 1000.0)
@@ -960,11 +973,16 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             && abs(audioOffsetSec) < 0.001
             && !version.proxyUrl.isEmpty
 
-        hideOverlaysForCleanStart()
-        flashTopBanner(durationSec: 2.5)
+        if !staysPaused {
+            hideOverlaysForCleanStart()
+            flashTopBanner(durationSec: 2.5)
+        }
         appleController.setSpeed(currentSpeed)
         appleController.setAspectMode(aspectMode)
         appleController.setMatchContentEnabled(displayMode != .lock60Hz)
+        let contentKey = "\(playbackInfo.serverId)/\(playbackInfo.ratingKey)/\(version.partId)"
+        appleController.expectStream(contentKey: contentKey,
+                                     refreshRate: versionIsHDR(version) ? nil : version.videoStreams.first?.frameRate)
 
         if canPlayDirectProxyMP4, let proxyURL = APIClient.shared.resolveURL(version.proxyUrl) {
             appleHLSIsActive = false
@@ -983,7 +1001,8 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
             activeStreamRouteLabel = "Direct MP4"
             rebuildResolvedTrackLists()
             maybeAutoSelectAppleNativeSubtitle()
-            appleController.loadURL(proxyURL, startSeconds: max(0.0, startSeconds), headers: [:], isHLS: false)
+            appleController.loadURL(proxyURL, startSeconds: max(0.0, startSeconds), headers: [:], isHLS: false,
+                                    contentKey: contentKey, keepPauseState: keepPauseState)
             return
         }
 
@@ -1080,7 +1099,9 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
                         startSeconds: 0.0,
                         headers: [:],
                         isHLS: true,
-                        initialInSessionSeekSec: inSessionFineSeek
+                        initialInSessionSeekSec: inSessionFineSeek,
+                        contentKey: contentKey,
+                        keepPauseState: keepPauseState || self.leftAppAt != nil
                     )
                 } else {
                     let reason = res.reason ?? "Không thể khởi tạo luồng phát"
@@ -3056,6 +3077,73 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
         }
     }
 
+    // MARK: - Leaving the App & Coming Back
+
+    func appDidResignActive() {
+        if coveredAt == nil { coveredAt = Date() }
+    }
+
+    func appDidEnterBackground() {
+        guard !isStoppedOrExited, leftAppAt == nil else { return }
+        leftAppAt = Date()
+        if isPlaying {
+            if isQuickSeeking {
+                commitQuickSeekNow()
+            }
+            appleController?.pause()
+            if isPlaying {
+                handlePlayStateChanged(isPaused: true)
+            }
+        }
+        appleController?.appDidLeave()
+    }
+
+    func appDidBecomeActive() {
+        refreshIdleTimer()
+        noteSleep()
+        let covered = coveredAt
+        coveredAt = nil
+        if let left = leftAppAt {
+            openAgain(awaySince: left, "background")
+        } else if let slept = asleepAt {
+            openAgain(awaySince: slept, "asleep")
+        } else if let covered, !isPlaying, Date().timeIntervalSince(covered) > Self.longAwaySec {
+            openAgain(awaySince: covered, "covered")
+        } else {
+            appleController?.appDidReturn(reopen: errorMessage == nil) // a stream that came before the app was in front
+        }
+    }
+
+    private func noteSleep() {
+        if Date().timeIntervalSince(lastTickAt) > Self.longAwaySec { asleepAt = asleepAt ?? lastTickAt }
+        lastTickAt = Date()
+    }
+
+    /// The film must not stay shut, nor go on with the old stream, because tvOS did not say that the app is back.
+    private func checkForReturn() {
+        noteSleep()
+        if leftAppAt != nil || asleepAt != nil, UIApplication.shared.applicationState == .active { appDidBecomeActive() }
+    }
+
+    /// The TV has been in another mode and the sound output was closed in the meantime. Picking up the old stream
+    /// there can keep voice and picture apart until the app is killed, so open it again, paused where it was.
+    private func openAgain(awaySince left: Date, _ how: String) {
+        guard !isStoppedOrExited else { return }
+        appDidEnterBackground()
+        leftAppAt = nil
+        asleepAt = nil
+        let awaySec = Date().timeIntervalSince(left)
+        // The server drops a stream that nobody has asked for in 10 minutes.
+        let needsNewStream = appleHLSIsActive && awaySec > 480.0 && !isStartingAppleHLS && errorMessage == nil
+        applePlayerLog(event: "app_return", detail: String(format: "%@ away=%.0fs at=%.1f %@", how, awaySec, currentTimeSec,
+                                                           needsNewStream ? "new stream" : "reopen"))
+        appleController?.appDidReturn(reopen: !needsNewStream && errorMessage == nil)
+        if needsNewStream {
+            pendingSubtitleKey = selectedSubtitleKey
+            startStream(startSeconds: currentTimeSec, keepManualAudioOrdinal: true, keepPauseState: true)
+        }
+    }
+
     // MARK: - Stop & Exit
 
     func refreshIdleTimer() {
@@ -3132,6 +3220,7 @@ final class PlayerViewModel: ObservableObject, AppleNativePlayerDelegate {
     }
 
     private func onTick() {
+        checkForReturn()
         refreshIdleTimer()
         let posSec = currentTimeSec
         let posMs = Int64(posSec * 1000.0)

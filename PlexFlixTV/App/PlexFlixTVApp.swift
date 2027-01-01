@@ -190,6 +190,7 @@ struct RootContainerView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background {
                 appState.notifyTopShelfContentChanged(force: false)
+                DisplayModeCoordinator.shared.appDidEnterBackground(filmOpen: appState.activePlayback != nil)
             } else if newPhase == .active {
                 appState.handleBecameActive()
             }
